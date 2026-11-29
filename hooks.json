@@ -1,0 +1,12 @@
+{
+  "session-auto-handoff": {
+    "enabled": true,
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node ./scripts/auto_handoff_hook.mjs",
+        "timeout": 10
+      }
+    ]
+  }
+}

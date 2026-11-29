@@ -1,0 +1,115 @@
+---
+name: session-handoff
+description: >-
+  Automates session handoff and resumption for daily interactive development.
+  Use when the user says "交接", "切新会话", "开新会话继续", "保存进度", "上下文快满了",
+  "handoff", or asks to continue in a fresh conversation; also use when the user
+  says "接着干", "继续上次的", "恢复进度", or "resume" to pick up from a saved
+  HANDOFF.md state file.
+---
+
+# Session Handoff & Auto-Resume
+
+Eliminates manual copy-paste handoffs between conversations by persisting a
+high-signal state file and automatically spawning the next conversation via
+Antigravity's local `ConversationService`.
+
+## Where to Store `HANDOFF.md`
+
+1. **Inside a workspace / project**: write to `<workspace>/.agent/HANDOFF.md`.
+   - If `<workspace>/.git/info/exclude` exists and does not already contain
+     `.agent/HANDOFF.md`, append `.agent/HANDOFF.md` to `.git/info/exclude` so
+     the handoff file never pollutes `git status` or `.gitignore`.
+2. **No active workspace**: write to `~/.gemini/antigravity/handoffs/HANDOFF.md`.
+
+## Mode A: Handoff (Save State & Spawn Fresh Session)
+
+Trigger: user says "交接", "切新会话", "开新会话继续", "上下文快满了", "handoff",
+or when triggered automatically by the bundled `Stop` hook.
+(If the user only says "保存进度" without wanting a new session yet, complete
+Steps 1–2 and skip Step 3.)
+
+### Step 1: Collect Current Ground Truth
+- If inside a git repo, run a quick read-only check (`git branch --show-current`,
+  `git status --short`, `git log -n 3 --oneline`) so the handoff reflects actual
+  disk/repo state rather than memory.
+
+### Step 2: Write Compact `HANDOFF.md` (Target <= 80 lines)
+Overwrite the target `HANDOFF.md` with distilled state only—**never** dump raw
+chat transcripts or noisy logs. Use this exact structure:
+
+```markdown
+# Session Handoff
+
+- **Updated**: <YYYY-MM-DD HH:mm>
+- **Workspace**: <absolute workspace path or "None">
+- **Branch / HEAD**: <branch> @ <short-sha> (or "N/A")
+- **From Conversation**: <current conversation ID>
+
+## 1. 当前总目标 (Goal)
+<1-3 sentences describing the end goal>
+
+## 2. 已拍板决策与红线 (Decisions & Constraints)
+- <Confirmed architecture/implementation choices>
+- <Explicitly rejected approaches or "do NOT touch" constraints>
+
+## 3. 已完成进度 (Done)
+- <Completed items with concrete file paths / commits / verification status>
+
+## 4. 未完成与当前卡点 (In Progress / Blockers)
+- <Open issues, failing tests, or pending decisions>
+
+## 5. 新会话第一件事 (Next Action)
+1. <Exact, immediately executable first step>
+2. <Subsequent step>
+
+## 6. 必读关键文件 (Key Files)
+- `<absolute-or-repo-relative path>` — <why it matters>
+```
+
+### Step 3: Automatically Spawn the Next Conversation
+Run the bundled helper script [spawn_handoff.mjs](../../scripts/spawn_handoff.mjs)
+(resolve its absolute path relative to this `SKILL.md` file):
+
+```bash
+node "<PLUGIN_ROOT>/scripts/spawn_handoff.mjs" \
+  --state "<ABSOLUTE_PATH_TO_HANDOFF_MD>" \
+  --title "[续] <简短任务标题>"
+```
+
+Optional flags:
+- `--model pro|flash|flash_lite` (defaults to `newSessionModel` in
+  [config.json](../../config.json), initially `"pro"`).
+- `--dry-run` (prints payload without calling the API).
+
+If the local API call is blocked by the terminal sandbox (connection refused /
+HTTP 403), inform the user or rerun outside the sandbox; if it still cannot
+connect, tell the user the `HANDOFF.md` path is ready and they can open a new
+chat and simply say "接着干".
+
+### Step 4: Deliver Clickable Link
+Reply concisely with:
+1. Confirmation that `HANDOFF.md` was saved (clickable `file://` link).
+2. A clickable link to the newly created conversation:
+   `[点击进入新会话：<title>](conversation://<new-conversation-id>)`
+3. Note that the new session has already been triggered to read `HANDOFF.md` and
+   continue automatically.
+
+## Mode B: Resume (Pick Up Saved State)
+
+Trigger: user says "接着干", "继续上次的", "恢复进度", "resume".
+
+1. Locate and read `HANDOFF.md`:
+   - Check `<workspace>/.agent/HANDOFF.md` first (when in a workspace).
+   - Fallback to `~/.gemini/antigravity/handoffs/HANDOFF.md`.
+2. If inside a git repo, check `git status --short` to verify current working
+   tree matches the handoff.
+3. Briefly confirm the Goal + Next Action in 2–3 lines, then immediately execute
+   Section 5 ("新会话第一件事") without re-summarizing the entire file.
+
+## Automatic Threshold Handoff (`Stop` Hook)
+
+The plugin registers a `Stop` hook in `hooks.json` that executes
+[auto_handoff_hook.mjs](../../scripts/auto_handoff_hook.mjs) after each normal
+turn completes. Edit [config.json](../../config.json) to adjust
+`thresholdPercent` (default `75`), `enabled`, or `newSessionModel`.
