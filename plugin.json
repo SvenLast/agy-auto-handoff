@@ -1,7 +1,7 @@
 {
   "name": "agy-auto-handoff",
   "displayName": "Auto Handoff",
-  "description": "Automatic session handoff at configurable context thresholds (default 75%): distills state into HANDOFF.md and automatically spawns a fresh continuation conversation in the same project.",
+  "description": "Automatic session handoff at dual thresholds (default 65% context or 250K tokens): distills state into HANDOFF.md and automatically spawns a fresh continuation conversation in the same project.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "交接当前进度并自动开启下一个新会话",

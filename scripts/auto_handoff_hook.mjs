@@ -37,7 +37,8 @@ function getAppDataDir() {
 function loadConfig() {
   const defaults = {
     enabled: true,
-    thresholdPercent: 75,
+    thresholdPercent: 65,
+    thresholdTokens: 250000,
     newSessionModel: "pro",
     defaultMaxTokens: 200000,
     modelMaxTokens: {
@@ -157,6 +158,11 @@ async function main() {
     forcePercentArgIdx >= 0 && process.argv[forcePercentArgIdx + 1]
       ? Number(process.argv[forcePercentArgIdx + 1])
       : null;
+  const forceTokensArgIdx = process.argv.indexOf("--simulate-tokens");
+  const simulatedTokens =
+    forceTokensArgIdx >= 0 && process.argv[forceTokensArgIdx + 1]
+      ? Number(process.argv[forceTokensArgIdx + 1])
+      : null;
 
   // Guard 2: Only trigger when a normal turn finishes cleanly and no background tasks remain.
   if (input.terminationReason && input.terminationReason !== "NO_TOOL_CALL") {
@@ -180,10 +186,10 @@ async function main() {
   }
 
   let usage = null;
-  if (Number.isFinite(simulatedPercent)) {
+  if (Number.isFinite(simulatedPercent) || Number.isFinite(simulatedTokens)) {
     usage = {
-      usedPercent: simulatedPercent,
-      usedTokens: null,
+      usedPercent: Number.isFinite(simulatedPercent) ? simulatedPercent : null,
+      usedTokens: Number.isFinite(simulatedTokens) ? simulatedTokens : null,
       maxTokens: null,
       source: "simulated",
     };
@@ -193,22 +199,39 @@ async function main() {
       getUsageFromTranscript(input.transcriptPath, input.modelName, config);
   }
 
-  const threshold = Number(config.thresholdPercent);
-  if (
-    !usage ||
-    !Number.isFinite(usage.usedPercent) ||
-    !Number.isFinite(threshold) ||
-    threshold <= 0 ||
-    usage.usedPercent < threshold
-  ) {
+  const thresholdPercent = Number(config.thresholdPercent) || 0;
+  const thresholdTokens = Number(config.thresholdTokens) || 0;
+  const percentHit =
+    thresholdPercent > 0 &&
+    usage &&
+    Number.isFinite(usage.usedPercent) &&
+    usage.usedPercent >= thresholdPercent;
+  const tokensHit =
+    thresholdTokens > 0 &&
+    usage &&
+    Number.isFinite(usage.usedTokens) &&
+    usage.usedTokens >= thresholdTokens;
+
+  if (!percentHit && !tokensHit) {
     if (dryRun) {
       outputAndExit({
         decision: "allow_stop",
-        debug: { usage, threshold, pluginRoot: PLUGIN_ROOT },
+        debug: { usage, thresholdPercent, thresholdTokens, pluginRoot: PLUGIN_ROOT },
       });
     }
     outputAndExit({});
   }
+
+  const triggerReasons = [];
+  if (percentHit) {
+    triggerReasons.push(`上下文比例已达 ${usage.usedPercent}%（阈值 ${thresholdPercent}%）`);
+  }
+  if (tokensHit) {
+    triggerReasons.push(
+      `绝对 Token 已达 ${usage.usedTokens.toLocaleString("en-US")}（上限 ${thresholdTokens.toLocaleString("en-US")}）`
+    );
+  }
+  const triggerSummary = triggerReasons.join("，且");
 
   if (!dryRun && markerPath) {
     try {
@@ -219,7 +242,10 @@ async function main() {
           {
             conversationId,
             triggeredAt: new Date().toISOString(),
-            thresholdPercent: threshold,
+            thresholdPercent,
+            thresholdTokens,
+            percentHit,
+            tokensHit,
             usage,
           },
           null,
@@ -235,12 +261,12 @@ async function main() {
   const fallbackHandoff = path.join(getAppDataDir(), "handoffs", "HANDOFF.md");
   const modelFlag = config.newSessionModel ? ` --model ${config.newSessionModel}` : "";
   const reason = [
-    `[Auto-Handoff 已自动触发] 当前会话上下文占用已达 ${usage.usedPercent}%（阈值 ${threshold}%，来源：${usage.source}）。`,
+    `[Auto-Handoff 已自动触发] ${triggerSummary}（来源：${usage.source}）。`,
     `请立即按照 session-handoff 技能（${SKILL_PATH}）执行 Mode A 自动交接：`,
     `1) 若在 Git 仓库中，快速核对 git branch / git status / git log；`,
     `2) 提纯并写入 HANDOFF.md（项目内写 <workspace>/.agent/HANDOFF.md 并追加到 .git/info/exclude；无工作区写 ${fallbackHandoff}）；`,
     `3) 运行 node "${SPAWN_SCRIPT}" --state "<HANDOFF_PATH>" --title "[续] <简短任务标题>"${modelFlag} 自动创建同项目新会话并启动接棒；`,
-    `4) 在回复中向用户提供新会话的可点击链接，并简短说明“上下文已达 ${usage.usedPercent}%，已自动存档并开启下一会话”。`,
+    `4) 在回复中向用户提供新会话的可点击链接，并简短说明“${triggerSummary}，已自动存档并开启下一会话”。`,
   ].join("\n");
 
   outputAndExit({

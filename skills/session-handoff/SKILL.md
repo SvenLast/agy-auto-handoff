@@ -112,4 +112,5 @@ Trigger: user says "接着干", "继续上次的", "恢复进度", "resume".
 The plugin registers a `Stop` hook in `hooks.json` that executes
 [auto_handoff_hook.mjs](../../scripts/auto_handoff_hook.mjs) after each normal
 turn completes. Edit [config.json](../../config.json) to adjust
-`thresholdPercent` (default `75`), `enabled`, or `newSessionModel`.
+`thresholdPercent` (default `65`), `thresholdTokens` (default `250000`),
+`enabled`, or `newSessionModel`.

@@ -1,6 +1,7 @@
 {
   "enabled": true,
-  "thresholdPercent": 75,
+  "thresholdPercent": 65,
+  "thresholdTokens": 250000,
   "newSessionModel": "pro",
   "defaultMaxTokens": 200000,
   "modelMaxTokens": {
