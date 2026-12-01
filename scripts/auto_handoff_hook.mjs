@@ -263,8 +263,9 @@ async function main() {
   const reason = [
     `[Auto-Handoff 已自动触发] ${triggerSummary}（来源：${usage.source}）。`,
     `请立即按照 session-handoff 技能（${SKILL_PATH}）执行 Mode A 自动交接：`,
+    `0) 先判断：用户最近的指令是否已全部完成、当前只是在等用户下达新指令？若是，则只写 HANDOFF.md 静默存档（第 5 节写“待用户下达新指令”），**不要**运行 spawn_handoff.mjs、不要开新会话，回复一句话说明已存档即可，后续步骤全部跳过；若仍有未完成的任务，继续下面步骤。`,
     `1) 若在 Git 仓库中，快速核对 git branch / git status / git log；`,
-    `2) 提纯并写入 HANDOFF.md（项目内写 <workspace>/.agent/HANDOFF.md 并追加到 .git/info/exclude；无工作区写 ${fallbackHandoff}）；`,
+    `2) 提纯并写入 HANDOFF.md（项目内写 <workspace>/.agent/HANDOFF.md 并追加到 .git/info/exclude；无工作区写 ${fallbackHandoff}）。第 5 节「Next Action」必须写成新会话可直接执行的具体动作，禁止写“确认用户是否需要…/等待用户选择”；`,
     `3) 运行 node "${SPAWN_SCRIPT}" --state "<HANDOFF_PATH>" --title "[续] <简短任务标题>"${modelFlag} 自动创建同项目新会话并启动接棒；`,
     `4) 在回复中向用户提供新会话的可点击链接，并简短说明“${triggerSummary}，已自动存档并开启下一会话”。`,
   ].join("\n");

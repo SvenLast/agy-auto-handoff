@@ -34,6 +34,13 @@ Steps 1–2 and skip Step 3.)
   `git status --short`, `git log -n 3 --oneline`) so the handoff reflects actual
   disk/repo state rather than memory.
 
+### Step 1.5: Decide Whether to Spawn
+If the user's latest request is fully done and the session is just waiting for a
+new instruction, only save `HANDOFF.md` (Next Action: "待用户下达新指令") and
+**skip Step 3** — never spawn a new conversation that can only ask the user what
+to do. Spawn only when unfinished work remains (or the user explicitly said
+"交接").
+
 ### Step 2: Write Compact `HANDOFF.md` (Target <= 80 lines)
 Overwrite the target `HANDOFF.md` with distilled state only—**never** dump raw
 chat transcripts or noisy logs. Use this exact structure:
@@ -60,6 +67,8 @@ chat transcripts or noisy logs. Use this exact structure:
 - <Open issues, failing tests, or pending decisions>
 
 ## 5. 新会话第一件事 (Next Action)
+<Must be concrete actions the new session executes by itself without asking the
+user. Never write "confirm whether the user wants...".>
 1. <Exact, immediately executable first step>
 2. <Subsequent step>
 
