@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Spawns a fresh Antigravity conversation in the same project and instructs it
- * to immediately read the handoff state file and continue execution.
+ * Spawns a fresh Antigravity conversation in the same project, inlines the
+ * handoff state directly into the initial prompt for zero cold-start overhead,
+ * and instructs it to immediately continue execution without asking confirmation.
  */
 
 import fs from "node:fs";
@@ -15,6 +16,8 @@ import {
   pruneOldFiles,
   sanitizeId,
 } from "./lib.mjs";
+
+const MAX_INLINE_CHARS = 12000;
 
 function loadDefaultModel() {
   const cfg = loadConfig();
@@ -35,6 +38,7 @@ function parseArgs(argv) {
     state: "",
     title: "",
     model: loadDefaultModel(),
+    depth: 0,
     tags: ["handoff"],
     dryRun: false,
   };
@@ -46,6 +50,9 @@ function parseArgs(argv) {
       opts.title = argv[++i];
     } else if (arg === "--model" && argv[i + 1]) {
       opts.model = argv[++i];
+    } else if (arg === "--depth" && argv[i + 1]) {
+      const n = Number(argv[++i]);
+      if (Number.isFinite(n) && n >= 0) opts.depth = Math.floor(n);
     } else if (arg === "--tag" && argv[i + 1]) {
       opts.tags.push(argv[++i]);
     } else if (arg === "--dry-run") {
@@ -80,7 +87,10 @@ function ensureGitExclude(statePath) {
     );
     if (needed.length === 0) return;
 
-    const suffix = (existing.endsWith("\n") || existing.length === 0 ? "" : "\n") + needed.join("\n") + "\n";
+    const suffix =
+      (existing.endsWith("\n") || existing.length === 0 ? "" : "\n") +
+      needed.join("\n") +
+      "\n";
     fs.appendFileSync(excludePath, suffix, "utf8");
   } catch {
     // Non-fatal: git exclude is best-effort.
@@ -149,6 +159,12 @@ async function main() {
     process.exit(1);
   }
 
+  const rawState = fs.readFileSync(statePath, "utf8").trim();
+  const truncated = rawState.length > MAX_INLINE_CHARS;
+  const inlineState = truncated
+    ? rawState.slice(0, MAX_INLINE_CHARS) + "\n... (内容过长已截断，请读取快照文件查看剩余部分)"
+    : rawState;
+
   const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN;
   const projectId = process.env.ANTIGRAVITY_PROJECT_ID || "";
@@ -159,20 +175,27 @@ async function main() {
 
   const title = opts.title || "[续] 接棒继续开发";
   const promptText = [
-    `这是从上一个会话自动交接过来的任务。`,
-    `请先读取交接状态文件：${targetStatePath}`,
-    `（如果在 Git 仓库中，顺便快速核对一下 git status）。`,
-    `这是用户已授权的自动续跑：读完后用 1-2 行说明目标，然后立刻直接执行「5. 新会话第一件事 (Next Action)」及其后续步骤，一直做到该任务完成。`,
-    `严禁向用户反问“是否继续/请确认下一步/选哪个方案”；有多个可行方向时自行选最合理的一个并执行。仅当遇到不可逆或越权操作（push、删除数据、生产部署等 HANDOFF 红线未授权的动作）时才暂停询问。`,
-    parentConvId ? `（来源会话 ID: ${parentConvId}）` : "",
-  ]
-    .filter(Boolean)
-    .join("\n");
+    `这是用户已授权的自动交接续跑任务（来源会话 ID: ${parentConvId || "unknown"}，快照备份：${targetStatePath}）。`,
+    truncated
+      ? `下方为交接状态节选（如需完整内容可补读 ${targetStatePath}）；**无需读取 session-handoff/SKILL.md**。`
+      : `完整交接状态已直接附在下方，**无需再读取 HANDOFF.md 或 session-handoff/SKILL.md**，第一轮请直接进入执行。`,
+    `执行纪律：用 1-2 行简述当前目标，然后立刻直接执行「5. 新会话第一件事 (Next Action)」及其后续步骤，一直做到该任务完成；严格遵守「2. 不可变红线与已拍板决策」。`,
+    `严禁向用户反问“是否继续/请确认下一步/选哪个方案”；有多个可行方向时自行选最合理的一个并执行。仅当遇到不可逆或越权操作（push、删除数据、生产部署等红线未授权的动作）时才暂停询问。`,
+    "",
+    "---",
+    inlineState,
+    "---",
+  ].join("\n");
+
+  const tags = [...new Set(opts.tags)];
+  if (opts.depth > 0) {
+    tags.push(`handoff-depth-${opts.depth}`);
+  }
 
   const payload = {
     title,
     model: resolvedModel,
-    tags: [...new Set(opts.tags)],
+    tags,
     prompt: [{ text: promptText }],
   };
   if (projectId) {
@@ -182,7 +205,14 @@ async function main() {
   if (opts.dryRun) {
     console.log(
       JSON.stringify(
-        { dryRun: true, statePath, snapshotPath: targetStatePath, payload },
+        {
+          dryRun: true,
+          statePath,
+          snapshotPath: targetStatePath,
+          depth: opts.depth,
+          inlinedChars: inlineState.length,
+          payload,
+        },
         null,
         2
       )
@@ -224,6 +254,7 @@ async function main() {
     conversationId: conv.id || "",
     title: conv.annotations?.title || title,
     model: resolvedModel,
+    depth: opts.depth,
     statePath,
     snapshotPath: targetStatePath,
     link: conv.id ? `conversation://${conv.id}` : "",

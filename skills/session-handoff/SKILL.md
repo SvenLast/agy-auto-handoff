@@ -59,7 +59,8 @@ chat transcripts or noisy logs. Use this exact structure:
 ## 1. 当前总目标 (Goal)
 <1-3 sentences describing the end goal>
 
-## 2. 已拍板决策与红线 (Decisions & Constraints)
+## 2. 不可变红线与已拍板决策 (Pinned Constraints — 严禁删改，跨代原样保留)
+<If continuing from a prior handoff, copy all existing pinned constraints verbatim; only append newly confirmed constraints, never drop or weaken them.>
 - <Confirmed architecture/implementation choices>
 - <Explicitly rejected approaches or "do NOT touch" constraints>
 
@@ -93,7 +94,13 @@ Optional flags:
 - `--model inherit|pro|flash|flash_lite|<model-id>` (defaults to `newSessionModel`
   in [config.json](../../config.json), initially `"inherit"` which automatically
   reuses the current conversation's active model and falls back to `"pro"`).
+- `--depth <N>` (auto-handoff chain generation; omitted or `0` for manual
+  handoffs so manual triggers reset the chain depth).
 - `--dry-run` (prints payload without calling the API).
+
+`spawn_handoff.mjs` inlines the `HANDOFF.md` body directly into the new
+conversation's initial prompt so the successor starts executing immediately on
+turn 1 without an extra `read_file` round-trip.
 
 If the local API call is blocked by the terminal sandbox (connection refused /
 HTTP 403), inform the user or rerun outside the sandbox; if it still cannot
@@ -124,7 +131,9 @@ Trigger: user says "接着干", "继续上次的", "恢复进度", "resume".
 
 The plugin registers a `Stop` hook in `hooks.json` that executes
 [auto_handoff_hook.mjs](../../scripts/auto_handoff_hook.mjs) after each normal
-turn completes (skipping subagent conversations). Edit [config.json](../../config.json)
-to adjust `thresholdPercent` (default `65`), `thresholdTokens` (default `250000`),
-`retriggerStepPercent` (default `15`), `retriggerStepTokens` (default `80000`),
-`enabled`, or `newSessionModel` (default `"inherit"`).
+turn completes (skipping subagent conversations and soft-threshold idle turns
+waiting for user input). Edit [config.json](../../config.json) to adjust
+soft thresholds `thresholdPercent` (`65`) / `thresholdTokens` (`250000`),
+hard thresholds `hardThresholdPercent` (`80`) / `hardThresholdTokens` (`350000`),
+`retriggerStepPercent` (`15`) / `retriggerStepTokens` (`80000`),
+`maxAutoHandoffDepth` (`3`), `enabled`, or `newSessionModel` (`"inherit"`).

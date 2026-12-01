@@ -2,8 +2,11 @@
   "enabled": true,
   "thresholdPercent": 65,
   "thresholdTokens": 250000,
+  "hardThresholdPercent": 80,
+  "hardThresholdTokens": 350000,
   "retriggerStepPercent": 15,
   "retriggerStepTokens": 80000,
+  "maxAutoHandoffDepth": 3,
   "newSessionModel": "inherit",
   "defaultMaxTokens": 200000,
   "modelMaxTokens": {

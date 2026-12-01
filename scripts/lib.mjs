@@ -2,6 +2,7 @@
  * Shared zero-dependency helpers for agy-auto-handoff scripts.
  */
 
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -18,8 +19,11 @@ export const DEFAULT_CONFIG = {
   enabled: true,
   thresholdPercent: 65,
   thresholdTokens: 250000,
+  hardThresholdPercent: 80,
+  hardThresholdTokens: 350000,
   retriggerStepPercent: 15,
   retriggerStepTokens: 80000,
+  maxAutoHandoffDepth: 3,
   newSessionModel: "inherit",
   defaultMaxTokens: 200000,
   modelMaxTokens: {
@@ -144,6 +148,89 @@ export function getLatestTranscriptModel(transcriptPath) {
     (e) => typeof e?.model === "string" && e.model.trim().length > 0
   );
   return entry ? entry.model.trim() : "";
+}
+
+/**
+ * Inspects the latest assistant response in transcript.jsonl to detect if the
+ * agent just stopped explicitly waiting for user input (high-precision filter).
+ */
+export function isLastTurnWaitingForUser(transcriptPath) {
+  const entry = findLatestTranscriptEntry(
+    transcriptPath,
+    (e) =>
+      e?.type === "PLANNER_RESPONSE" &&
+      (typeof e.content === "string" || Array.isArray(e.tool_calls))
+  );
+  if (!entry) return false;
+
+  if (Array.isArray(entry.tool_calls)) {
+    const asked = entry.tool_calls.some(
+      (tc) => tc?.name === "ask_question" || tc?.name === "request_user_input"
+    );
+    if (asked) return true;
+  }
+
+  const content = String(entry.content || "").trim();
+  if (!content) return false;
+  const lines = content
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const lastLine = lines[lines.length - 1] || "";
+  if (/[?？]$/.test(lastLine)) return true;
+  if (/(请确认|告诉我即可|需要.*的话告诉我|你想.*哪|请回复)/.test(lastLine)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Collects compact git ground-truth in ~50ms so the model does not need to spend
+ * a high-context tool turn running git commands before writing HANDOFF.md.
+ */
+export function collectGitSnapshot(cwd) {
+  const dir = cwd || process.cwd();
+  const runGit = (args) => {
+    try {
+      return execFileSync("git", args, {
+        cwd: dir,
+        encoding: "utf8",
+        timeout: 1500,
+        stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true,
+      }).trim();
+    } catch {
+      return null;
+    }
+  };
+
+  if (runGit(["rev-parse", "--is-inside-work-tree"]) !== "true") {
+    return { isGit: false };
+  }
+  const branch = runGit(["branch", "--show-current"]) || "(detached)";
+  const head = runGit(["rev-parse", "--short", "HEAD"]) || "";
+  const rawStatus = runGit(["status", "--short"]) || "";
+  const statusLines = rawStatus ? rawStatus.split(/\r?\n/) : [];
+  const status =
+    statusLines.length > 30
+      ? [...statusLines.slice(0, 30), `... (+${statusLines.length - 30} more)`].join("\n")
+      : rawStatus || "(clean)";
+  const log = runGit(["log", "-n", "3", "--oneline"]) || "";
+
+  return { isGit: true, branch, head, status, log };
+}
+
+export function extractHandoffDepth(tags) {
+  if (!Array.isArray(tags)) return 0;
+  let maxDepth = 0;
+  for (const tag of tags) {
+    const m = /^handoff-depth-(\d+)$/.exec(String(tag || ""));
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxDepth) maxDepth = n;
+    }
+  }
+  return maxDepth;
 }
 
 export function pruneOldFiles(dirPath, ext, maxAgeMs = SEVEN_DAYS_MS) {

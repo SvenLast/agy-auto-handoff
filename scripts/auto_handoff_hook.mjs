@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
  * Antigravity Stop Hook: automatically triggers session handoff when context
- * utilization reaches or exceeds the configured dual thresholds
- * (default 65% or 250,000 tokens).
+ * utilization reaches or exceeds the configured soft/hard dual thresholds
+ * (default soft: 65% or 250,000 tokens; hard: 80% or 350,000 tokens).
  *
  * Portable across Windows, macOS, and Linux with zero hardcoded user paths.
  */
@@ -13,14 +13,16 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   PLUGIN_ROOT,
+  collectGitSnapshot,
+  extractHandoffDepth,
   findLatestTranscriptEntry,
   getAppDataDir,
   getMarkerPath,
+  isLastTurnWaitingForUser,
   loadConfig,
   pruneOldFiles,
 } from "./lib.mjs";
 
-const SKILL_PATH = path.join(PLUGIN_ROOT, "skills", "session-handoff", "SKILL.md");
 const SPAWN_SCRIPT = path.join(PLUGIN_ROOT, "scripts", "spawn_handoff.mjs");
 const POWERTOOLS_PARSER = path.join(
   os.homedir(),
@@ -102,11 +104,13 @@ function readMarker(markerPath) {
  *   marker without `spawned` field), permanently skip this conversation.
  * - If the prior trigger only did a silent archive (`spawned === false`), allow
  *   re-triggering once usage grows by at least `retriggerStepPercent` or
- *   `retriggerStepTokens` above the previous watermark.
+ *   `retriggerStepTokens` above the previous watermark (or if hard threshold is hit
+ *   for the first time).
  */
-function isBlockedByMarker(marker, usage, config) {
+function isBlockedByMarker(marker, usage, config, hardHit) {
   if (!marker) return false;
   if (marker.spawned !== false) return true;
+  if (hardHit && !marker.hardHit) return false;
 
   const stepPercent = Number(config.retriggerStepPercent) || 0;
   const stepTokens = Number(config.retriggerStepTokens) || 0;
@@ -131,14 +135,18 @@ function isBlockedByMarker(marker, usage, config) {
 }
 
 /**
- * Guard 5: Skip child/subagent conversations.
- * Only called after thresholds are hit so normal turns incur zero HTTP overhead.
+ * Single local HTTP lookup (only called after thresholds hit) to fetch
+ * subagent status (`parentConversationId`) and current handoff depth (`tags`).
  */
-async function isSubagentConversation(input, conversationId) {
-  if (input.parentConversationId) return true;
+async function fetchConversationMeta(input, conversationId) {
+  if (input.parentConversationId) {
+    return { isSubagent: true, depth: 0 };
+  }
   const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN;
-  if (!lsAddress || !csrfToken || !conversationId) return false;
+  if (!lsAddress || !csrfToken || !conversationId) {
+    return { isSubagent: false, depth: 0 };
+  }
 
   try {
     const res = await fetch(
@@ -154,12 +162,27 @@ async function isSubagentConversation(input, conversationId) {
         signal: AbortSignal.timeout(1500),
       }
     );
-    if (!res.ok) return false;
+    if (!res.ok) return { isSubagent: false, depth: 0 };
     const conv = await res.json();
-    return Boolean(conv?.metadata?.parentConversationId);
+    const meta = conv?.metadata || {};
+    return {
+      isSubagent: Boolean(meta.parentConversationId),
+      depth: extractHandoffDepth(meta.tags),
+    };
   } catch {
-    return false;
+    return { isSubagent: false, depth: 0 };
   }
+}
+
+function formatGitBlock(git) {
+  if (!git || !git.isGit) return "（当前不在 Git 仓库中）";
+  return [
+    `- Branch / HEAD: \`${git.branch}${git.head ? ` @ ${git.head}` : ""}\``,
+    `- git status --short:\n\`\`\`\n${git.status}\n\`\`\``,
+    git.log ? `- git log -n 3:\n\`\`\`\n${git.log}\n\`\`\`` : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
 }
 
 function outputAndExit(obj) {
@@ -224,6 +247,9 @@ async function main() {
 
   const thresholdPercent = Number(config.thresholdPercent) || 0;
   const thresholdTokens = Number(config.thresholdTokens) || 0;
+  const hardThresholdPercent = Number(config.hardThresholdPercent) || 0;
+  const hardThresholdTokens = Number(config.hardThresholdTokens) || 0;
+
   const percentHit =
     thresholdPercent > 0 &&
     usage &&
@@ -245,19 +271,43 @@ async function main() {
     outputAndExit({});
   }
 
+  const hardPercentHit =
+    hardThresholdPercent > 0 &&
+    Number.isFinite(usage.usedPercent) &&
+    usage.usedPercent >= hardThresholdPercent;
+  const hardTokensHit =
+    hardThresholdTokens > 0 &&
+    Number.isFinite(usage.usedTokens) &&
+    usage.usedTokens >= hardThresholdTokens;
+  const hardHit = hardPercentHit || hardTokensHit;
+
   // Step-up check if previously triggered for silent archive only.
-  if (isBlockedByMarker(existingMarker, usage, config)) {
+  if (isBlockedByMarker(existingMarker, usage, config, hardHit)) {
     if (dryRun) {
       outputAndExit({
         decision: "allow_stop",
-        debug: { blockedByMarker: true, existingMarker, usage },
+        debug: { blockedByMarker: true, existingMarker, usage, hardHit },
       });
     }
     outputAndExit({});
   }
 
-  // Guard 5: Skip subagent conversations (only queried after thresholds hit).
-  if (await isSubagentConversation(input, conversationId)) {
+  // Guard 5 (Soft-threshold idle pre-filter): if the last turn explicitly stopped
+  // to wait for user input (e.g. ask_question or question prompt) and we haven't
+  // hit the hard cap, skip without burning a 250K+ continuation turn.
+  if (!hardHit && input.transcriptPath && isLastTurnWaitingForUser(input.transcriptPath)) {
+    if (dryRun) {
+      outputAndExit({
+        decision: "allow_stop",
+        debug: { skippedIdleSoft: true, usage },
+      });
+    }
+    outputAndExit({});
+  }
+
+  // Guard 6: Skip subagent conversations & check auto-handoff depth.
+  const { isSubagent, depth } = await fetchConversationMeta(input, conversationId);
+  if (isSubagent) {
     if (dryRun) {
       outputAndExit({
         decision: "allow_stop",
@@ -266,6 +316,9 @@ async function main() {
     }
     outputAndExit({});
   }
+
+  const maxDepth = Number(config.maxAutoHandoffDepth) || 0;
+  const depthCapReached = maxDepth > 0 && depth >= maxDepth;
 
   const triggerReasons = [];
   if (percentHit) {
@@ -288,6 +341,8 @@ async function main() {
           {
             conversationId,
             spawned: false,
+            hardHit,
+            depth,
             triggeredAt: new Date().toISOString(),
             triggerCount: (Number(existingMarker?.triggerCount) || 0) + 1,
             thresholdPercent,
@@ -309,19 +364,42 @@ async function main() {
     }
   }
 
+  const gitSnapshot = collectGitSnapshot(input.cwd || process.cwd());
   const fallbackHandoff = path.join(getAppDataDir(), "handoffs", "HANDOFF.md");
   const modelFlag =
     config.newSessionModel && config.newSessionModel !== "inherit"
       ? ` --model ${config.newSessionModel}`
       : "";
+  const nextDepth = depth + 1;
+
+  const templateBlock = [
+    "HANDOFF.md 精简格式（<=80行）：",
+    "- 顶部元信息：Updated / Workspace / Branch & HEAD / From Conversation",
+    "- `## 1. 当前总目标 (Goal)`",
+    "- `## 2. 不可变红线与已拍板决策 (Pinned Constraints — 严禁删改，跨代原样保留)`（若此前已承接过交接红线，必须原样保留，仅可追加新红线）",
+    "- `## 3. 已完成进度 (Done)`",
+    "- `## 4. 未完成与当前卡点 (In Progress / Blockers)`",
+    "- `## 5. 新会话第一件事 (Next Action)`（必须写成新会话可直接执行的具体动作，禁止写“确认用户是否需要…/等待用户选择”）",
+    "- `## 6. 必读关键文件 (Key Files)`",
+  ].join("\n");
+
+  const severityNotice = hardHit
+    ? `【硬阈值触发】${triggerSummary}（来源：${usage.source}）。请立即无条件执行交接，不要再展开新步骤。`
+    : `【软阈值触发】${triggerSummary}（来源：${usage.source}）。若当前任务只剩 1~2 步即可彻底收尾，可先收尾再静默存档；若剩余工作较多，请立即执行交接。`;
+
+  const spawnStep = depthCapReached
+    ? `3) 已达连续自动交接深度上限（${depth}/${maxDepth} 代），为防失控**不要**运行 spawn_handoff.mjs，直接向用户说明已存档 HANDOFF.md 并请人工检视后说「交接」或「接着干」继续（手动交接会重置计数）。`
+    : `3) 运行 node "${SPAWN_SCRIPT}" --state "<HANDOFF_PATH>" --title "[续] <简短任务标题>" --depth ${nextDepth}${modelFlag} 自动创建同项目同模型新会话并启动接棒；\n4) 在回复中提供新会话可点击链接，并简短说明“${triggerSummary}，已自动存档并开启下一会话”。`;
+
   const reason = [
-    `[Auto-Handoff 已自动触发] ${triggerSummary}（来源：${usage.source}）。`,
-    `请立即按照 session-handoff 技能（${SKILL_PATH}）执行 Mode A 自动交接：`,
-    `0) 先判断：用户最近的指令是否已全部完成、当前只是在等用户下达新指令？若是，则只写 HANDOFF.md 静默存档（第 5 节写“待用户下达新指令”），**不要**运行 spawn_handoff.mjs、不要开新会话，回复一句话说明已存档即可，后续步骤全部跳过；若仍有未完成的任务，继续下面步骤。`,
-    `1) 若在 Git 仓库中，快速核对 git branch / git status / git log；`,
-    `2) 提纯并写入 HANDOFF.md（项目内写 <workspace>/.agent/HANDOFF.md 并追加到 .git/info/exclude；无工作区写 ${fallbackHandoff}）。第 5 节「Next Action」必须写成新会话可直接执行的具体动作，禁止写“确认用户是否需要…/等待用户选择”；`,
-    `3) 运行 node "${SPAWN_SCRIPT}" --state "<HANDOFF_PATH>" --title "[续] <简短任务标题>"${modelFlag} 自动创建同项目新会话并启动接棒；`,
-    `4) 在回复中向用户提供新会话的可点击链接，并简短说明“${triggerSummary}，已自动存档并开启下一会话”。`,
+    `[Auto-Handoff] ${severityNotice}`,
+    `（已为你预采集 Git 状态并内联模板，**无需再读 SKILL.md，也无需重复跑 git status/branch/log**）`,
+    `预采集 Git 事实：\n${formatGitBlock(gitSnapshot)}`,
+    `执行步骤：`,
+    `0) 先判断：用户最近的指令是否已全部完成、当前只是在等用户下达新指令？若是，则只写 HANDOFF.md 静默存档（第 5 节写“待用户下达新指令”），**不要**运行 spawn_handoff.mjs、不要开新会话，一句话回复已存档即可；若仍有未完成任务，继续步骤 1。`,
+    `1) 提纯并写入 HANDOFF.md（项目内写 <workspace>/.agent/HANDOFF.md；无工作区写 ${fallbackHandoff}）。`,
+    templateBlock,
+    spawnStep,
   ].join("\n");
 
   outputAndExit({
