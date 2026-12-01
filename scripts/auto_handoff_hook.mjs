@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Antigravity Stop Hook: automatically triggers session handoff when context
- * utilization reaches or exceeds the configured thresholdPercent (default 75%).
+ * utilization reaches or exceeds the configured dual thresholds
+ * (default 65% or 250,000 tokens).
  *
  * Portable across Windows, macOS, and Linux with zero hardcoded user paths.
  */
@@ -9,12 +10,16 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
+import {
+  PLUGIN_ROOT,
+  findLatestTranscriptEntry,
+  getAppDataDir,
+  getMarkerPath,
+  loadConfig,
+  pruneOldFiles,
+} from "./lib.mjs";
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const PLUGIN_ROOT = process.env.PLUGIN_ROOT || path.resolve(__dirname, "..");
-const CONFIG_PATH = path.join(PLUGIN_ROOT, "config.json");
 const SKILL_PATH = path.join(PLUGIN_ROOT, "skills", "session-handoff", "SKILL.md");
 const SPAWN_SCRIPT = path.join(PLUGIN_ROOT, "scripts", "spawn_handoff.mjs");
 const POWERTOOLS_PARSER = path.join(
@@ -26,42 +31,6 @@ const POWERTOOLS_PARSER = path.join(
   "lib",
   "session-parser.mjs"
 );
-
-function getAppDataDir() {
-  return (
-    process.env.ANTIGRAVITY_APP_DATA_DIR ||
-    path.join(os.homedir(), ".gemini", "antigravity")
-  );
-}
-
-function loadConfig() {
-  const defaults = {
-    enabled: true,
-    thresholdPercent: 65,
-    thresholdTokens: 250000,
-    newSessionModel: "pro",
-    defaultMaxTokens: 200000,
-    modelMaxTokens: {
-      "gemini-4": 1000000,
-      "gemini-3": 1000000,
-      "gemini-2.5": 1000000,
-      "claude-": 200000,
-      "gpt-5": 400000,
-      "gpt-4": 128000,
-      "o3": 200000,
-    },
-  };
-  try {
-    const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
-    return {
-      ...defaults,
-      ...raw,
-      modelMaxTokens: { ...defaults.modelMaxTokens, ...(raw.modelMaxTokens || {}) },
-    };
-  } catch {
-    return defaults;
-  }
-}
 
 async function readStdinJson() {
   const chunks = [];
@@ -105,39 +74,92 @@ function resolveMaxTokens(modelName, config) {
 }
 
 function getUsageFromTranscript(transcriptPath, fallbackModel, config) {
-  if (!transcriptPath || !fs.existsSync(transcriptPath)) return null;
+  const entry = findLatestTranscriptEntry(
+    transcriptPath,
+    (e) => (Number(e?.input_tokens) || 0) + (Number(e?.cache_read_tokens) || 0) > 0
+  );
+  if (!entry) return null;
+  const usedTokens =
+    (Number(entry.input_tokens) || 0) + (Number(entry.cache_read_tokens) || 0);
+  const model = entry.model || fallbackModel || "";
+  const maxTokens = resolveMaxTokens(model, config);
+  const usedPercent = Number(((usedTokens / maxTokens) * 100).toFixed(1));
+  return { usedPercent, usedTokens, maxTokens, source: "transcript" };
+}
+
+function readMarker(markerPath) {
+  if (!markerPath || !fs.existsSync(markerPath)) return null;
   try {
-    const raw = fs.readFileSync(transcriptPath, "utf8");
-    const lines = raw.split(/\r?\n/);
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const line = lines[i].trim();
-      if (!line) continue;
-      let entry;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      const inputTokens = Number(entry.input_tokens) || 0;
-      const cacheReadTokens = Number(entry.cache_read_tokens) || 0;
-      const usedTokens = inputTokens + cacheReadTokens;
-      if (usedTokens > 0) {
-        const model = entry.model || fallbackModel || "";
-        const maxTokens = resolveMaxTokens(model, config);
-        const usedPercent = Number(((usedTokens / maxTokens) * 100).toFixed(1));
-        return { usedPercent, usedTokens, maxTokens, source: "transcript" };
-      }
-    }
+    return JSON.parse(fs.readFileSync(markerPath, "utf8"));
   } catch {
     return null;
   }
-  return null;
 }
 
-function getMarkerPath(conversationId) {
-  const safeId = String(conversationId || "").replace(/[^a-zA-Z0-9_-]/g, "");
-  if (!safeId) return null;
-  return path.join(getAppDataDir(), "handoffs", ".triggered", `${safeId}.json`);
+/**
+ * Guard 4:
+ * - If a successor conversation was already spawned (`spawned === true`, or legacy
+ *   marker without `spawned` field), permanently skip this conversation.
+ * - If the prior trigger only did a silent archive (`spawned === false`), allow
+ *   re-triggering once usage grows by at least `retriggerStepPercent` or
+ *   `retriggerStepTokens` above the previous watermark.
+ */
+function isBlockedByMarker(marker, usage, config) {
+  if (!marker) return false;
+  if (marker.spawned !== false) return true;
+
+  const stepPercent = Number(config.retriggerStepPercent) || 0;
+  const stepTokens = Number(config.retriggerStepTokens) || 0;
+  const prevPercent = Number(marker.lastTriggeredPercent ?? marker.usage?.usedPercent);
+  const prevTokens = Number(marker.lastTriggeredTokens ?? marker.usage?.usedTokens);
+
+  const percentGrew =
+    stepPercent > 0 &&
+    Number(config.thresholdPercent) > 0 &&
+    Number.isFinite(usage?.usedPercent) &&
+    Number.isFinite(prevPercent) &&
+    usage.usedPercent >= prevPercent + stepPercent;
+
+  const tokensGrew =
+    stepTokens > 0 &&
+    Number(config.thresholdTokens) > 0 &&
+    Number.isFinite(usage?.usedTokens) &&
+    Number.isFinite(prevTokens) &&
+    usage.usedTokens >= prevTokens + stepTokens;
+
+  return !(percentGrew || tokensGrew);
+}
+
+/**
+ * Guard 5: Skip child/subagent conversations.
+ * Only called after thresholds are hit so normal turns incur zero HTTP overhead.
+ */
+async function isSubagentConversation(input, conversationId) {
+  if (input.parentConversationId) return true;
+  const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  if (!lsAddress || !csrfToken || !conversationId) return false;
+
+  try {
+    const res = await fetch(
+      `http://${lsAddress}/product.v1.ConversationService/GetConversation`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Connect-Protocol-Version": "1",
+          "x-antigravity-csrf-token": csrfToken,
+        },
+        body: JSON.stringify({ conversationId }),
+        signal: AbortSignal.timeout(1500),
+      }
+    );
+    if (!res.ok) return false;
+    const conv = await res.json();
+    return Boolean(conv?.metadata?.parentConversationId);
+  } catch {
+    return false;
+  }
 }
 
 function outputAndExit(obj) {
@@ -179,9 +201,10 @@ async function main() {
 
   const conversationId = input.conversationId || "";
   const markerPath = getMarkerPath(conversationId);
+  const existingMarker = dryRun ? null : readMarker(markerPath);
 
-  // Guard 4: Trigger at most once per conversation.
-  if (!dryRun && markerPath && fs.existsSync(markerPath)) {
+  // Fast-path permanent lock check before reading usage.
+  if (existingMarker && existingMarker.spawned !== false) {
     outputAndExit({});
   }
 
@@ -222,6 +245,28 @@ async function main() {
     outputAndExit({});
   }
 
+  // Step-up check if previously triggered for silent archive only.
+  if (isBlockedByMarker(existingMarker, usage, config)) {
+    if (dryRun) {
+      outputAndExit({
+        decision: "allow_stop",
+        debug: { blockedByMarker: true, existingMarker, usage },
+      });
+    }
+    outputAndExit({});
+  }
+
+  // Guard 5: Skip subagent conversations (only queried after thresholds hit).
+  if (await isSubagentConversation(input, conversationId)) {
+    if (dryRun) {
+      outputAndExit({
+        decision: "allow_stop",
+        debug: { skippedSubagent: true, conversationId },
+      });
+    }
+    outputAndExit({});
+  }
+
   const triggerReasons = [];
   if (percentHit) {
     triggerReasons.push(`上下文比例已达 ${usage.usedPercent}%（阈值 ${thresholdPercent}%）`);
@@ -235,17 +280,22 @@ async function main() {
 
   if (!dryRun && markerPath) {
     try {
-      fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+      const markerDir = path.dirname(markerPath);
+      fs.mkdirSync(markerDir, { recursive: true });
       fs.writeFileSync(
         markerPath,
         JSON.stringify(
           {
             conversationId,
+            spawned: false,
             triggeredAt: new Date().toISOString(),
+            triggerCount: (Number(existingMarker?.triggerCount) || 0) + 1,
             thresholdPercent,
             thresholdTokens,
             percentHit,
             tokensHit,
+            lastTriggeredPercent: usage.usedPercent,
+            lastTriggeredTokens: usage.usedTokens,
             usage,
           },
           null,
@@ -253,13 +303,17 @@ async function main() {
         ),
         "utf8"
       );
+      pruneOldFiles(markerDir, ".json");
     } catch {
       // Non-fatal; continuationActive still prevents loops within this turn.
     }
   }
 
   const fallbackHandoff = path.join(getAppDataDir(), "handoffs", "HANDOFF.md");
-  const modelFlag = config.newSessionModel ? ` --model ${config.newSessionModel}` : "";
+  const modelFlag =
+    config.newSessionModel && config.newSessionModel !== "inherit"
+      ? ` --model ${config.newSessionModel}`
+      : "";
   const reason = [
     `[Auto-Handoff 已自动触发] ${triggerSummary}（来源：${usage.source}）。`,
     `请立即按照 session-handoff 技能（${SKILL_PATH}）执行 Mode A 自动交接：`,

@@ -2,7 +2,9 @@
   "enabled": true,
   "thresholdPercent": 65,
   "thresholdTokens": 250000,
-  "newSessionModel": "pro",
+  "retriggerStepPercent": 15,
+  "retriggerStepTokens": 80000,
+  "newSessionModel": "inherit",
   "defaultMaxTokens": 200000,
   "modelMaxTokens": {
     "gemini-4": 1000000,

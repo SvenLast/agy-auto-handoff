@@ -18,8 +18,11 @@ Antigravity's local `ConversationService`.
 
 1. **Inside a workspace / project**: write to `<workspace>/.agent/HANDOFF.md`.
    - If `<workspace>/.git/info/exclude` exists and does not already contain
-     `.agent/HANDOFF.md`, append `.agent/HANDOFF.md` to `.git/info/exclude` so
-     the handoff file never pollutes `git status` or `.gitignore`.
+     `.agent/HANDOFF.md` / `.agent/handoffs/`, append them to `.git/info/exclude`
+     so handoff files never pollute `git status` or `.gitignore`.
+   - When `spawn_handoff.mjs` spawns a successor conversation, it automatically
+     copies `HANDOFF.md` to an isolated snapshot `<workspace>/.agent/handoffs/<from-conv-id>.md`
+     so parallel sessions in the same repo never overwrite each other.
 2. **No active workspace**: write to `~/.gemini/antigravity/handoffs/HANDOFF.md`.
 
 ## Mode A: Handoff (Save State & Spawn Fresh Session)
@@ -87,8 +90,9 @@ node "<PLUGIN_ROOT>/scripts/spawn_handoff.mjs" \
 ```
 
 Optional flags:
-- `--model pro|flash|flash_lite` (defaults to `newSessionModel` in
-  [config.json](../../config.json), initially `"pro"`).
+- `--model inherit|pro|flash|flash_lite|<model-id>` (defaults to `newSessionModel`
+  in [config.json](../../config.json), initially `"inherit"` which automatically
+  reuses the current conversation's active model and falls back to `"pro"`).
 - `--dry-run` (prints payload without calling the API).
 
 If the local API call is blocked by the terminal sandbox (connection refused /
@@ -120,6 +124,7 @@ Trigger: user says "接着干", "继续上次的", "恢复进度", "resume".
 
 The plugin registers a `Stop` hook in `hooks.json` that executes
 [auto_handoff_hook.mjs](../../scripts/auto_handoff_hook.mjs) after each normal
-turn completes. Edit [config.json](../../config.json) to adjust
-`thresholdPercent` (default `65`), `thresholdTokens` (default `250000`),
-`enabled`, or `newSessionModel`.
+turn completes (skipping subagent conversations). Edit [config.json](../../config.json)
+to adjust `thresholdPercent` (default `65`), `thresholdTokens` (default `250000`),
+`retriggerStepPercent` (default `15`), `retriggerStepTokens` (default `80000`),
+`enabled`, or `newSessionModel` (default `"inherit"`).
