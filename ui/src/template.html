@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Auto Handoff Console</title>
+<style>
+  :root {
+    --bg: var(--color-background-primary, #121417);
+    --bg2: var(--color-background-secondary, #1a1d23);
+    --bg3: var(--color-background-tertiary, #232832);
+    --fg: var(--color-text-primary, #e6e9ef);
+    --fg2: var(--color-text-secondary, #9aa4b2);
+    --fg3: var(--color-text-tertiary, #6d7787);
+    --bd: var(--color-border-primary, #2c3340);
+    --accent: var(--color-text-info, #5b9cf6);
+    --ok: var(--color-text-success, #3fb97a);
+    --warn: var(--color-text-warning, #e0a846);
+    --err: var(--color-text-danger, #e56b6f);
+    --font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%;
+    background: var(--bg); color: var(--fg);
+    font-family: var(--font); font-size: 13px; line-height: 1.5;
+  }
+  .shell { display: flex; flex-direction: column; min-height: 100%; padding: 12px 14px; gap: 12px; max-width: 1040px; margin: 0 auto; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 14px; }
+  .pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500; border: 1px solid var(--bd); background: var(--bg2); color: var(--fg2); }
+  .pill.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); }
+  .pill.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); }
+  .pill.err { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, transparent); }
+  .pill.info { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+  .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--bd); padding-bottom: 6px; overflow-x: auto; }
+  .tab { background: transparent; border: 1px solid transparent; color: var(--fg2); padding: 5px 10px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 500; white-space: nowrap; }
+  .tab:hover { background: var(--bg2); color: var(--fg); }
+  .tab.active { background: var(--bg3); color: var(--fg); border-color: var(--bd); }
+  .card { background: var(--bg2); border: 1px solid var(--bd); border-radius: 8px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .card-title { font-size: 12px; font-weight: 600; color: var(--fg); display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .muted { color: var(--fg2); font-size: 12px; }
+  .mono { font-family: var(--mono); font-size: 11.5px; }
+  .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .between { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  label.field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--fg2); }
+  input[type="text"], input[type="number"], select, textarea {
+    background: var(--bg); color: var(--fg); border: 1px solid var(--bd);
+    border-radius: 6px; padding: 6px 8px; font-family: inherit; font-size: 12.5px; width: 100%;
+  }
+  textarea { font-family: var(--mono); font-size: 12px; min-height: 260px; resize: vertical; line-height: 1.5; }
+  input:focus, select:focus, textarea:focus { outline: 1px solid var(--accent); border-color: var(--accent); }
+  .btn {
+    background: var(--bg3); color: var(--fg); border: 1px solid var(--bd);
+    border-radius: 6px; padding: 5px 10px; font-size: 12px; font-weight: 500;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--accent); }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .btn.primary { background: var(--accent); color: #fff; border-color: transparent; }
+  .btn.danger { color: var(--err); }
+  .btn.sm { padding: 3px 8px; font-size: 11.5px; }
+  .bar-wrap { position: relative; height: 10px; background: var(--bg); border: 1px solid var(--bd); border-radius: 999px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; background: var(--ok); }
+  .bar-fill.soft { background: var(--warn); }
+  .bar-fill.hard { background: var(--err); }
+  .lineage-item { border: 1px solid var(--bd); border-radius: 7px; padding: 10px; background: var(--bg); display: flex; flex-direction: column; gap: 6px; }
+  .constraints-box { background: var(--bg); border: 1px dashed var(--warn); border-radius: 6px; padding: 8px 10px; font-size: 12px; }
+  .constraints-box ul { margin: 4px 0 0 16px; padding: 0; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 6px; border-bottom: 1px solid var(--bd); }
+  th { color: var(--fg2); font-weight: 500; font-size: 11.5px; }
+  pre.out { margin: 0; padding: 8px; background: var(--bg); border: 1px solid var(--bd); border-radius: 6px; font-family: var(--mono); font-size: 11.5px; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; }
+  .toast { position: fixed; right: 14px; bottom: 14px; background: var(--bg3); border: 1px solid var(--accent); color: var(--fg); padding: 7px 12px; border-radius: 7px; font-size: 12px; box-shadow: 0 4px 16px rgba(0,0,0,0.3); display: none; z-index: 99; }
+  .toast.show { display: block; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div class="topbar">
+    <div class="brand">
+      <span>Auto Handoff 控制台</span>
+      <span id="statusPill" class="pill">加载中…</span>
+    </div>
+    <div class="row">
+      <button class="btn sm" id="btnRefresh">刷新</button>
+    </div>
+  </div>
+
+  <div class="tabs" role="tablist">
+    <button class="tab active" data-tab="overview">概览 & 操作台</button>
+    <button class="tab" data-tab="lineage">血缘 & 历史</button>
+    <button class="tab" data-tab="handoff">交接文档 & 红线</button>
+    <button class="tab" data-tab="settings">阈值与策略</button>
+  </div>
+
+  <!-- TAB 1: Overview -->
+  <section id="tab-overview" class="tab-panel" style="display:flex;flex-direction:column;gap:10px;">
+    <div class="card">
+      <div class="card-title">
+        <span>最近活跃会话上下文水位</span>
+        <span id="ovModel" class="pill info">-</span>
+      </div>
+      <div id="ovSessionMeta" class="muted mono">-</div>
+      <div>
+        <div class="between" style="margin-bottom:4px;">
+          <span class="muted">绝对 Token（软 <span id="ovSoftTok">-</span> / 硬 <span id="ovHardTok">-</span>）</span>
+          <span id="ovTokVal" class="mono">-</span>
+        </div>
+        <div class="bar-wrap"><div id="ovTokBar" class="bar-fill" style="width:0%"></div></div>
+      </div>
+      <div>
+        <div class="between" style="margin-bottom:4px;">
+          <span class="muted">窗口占比（软 <span id="ovSoftPct">-</span>% / 硬 <span id="ovHardPct">-</span>%）</span>
+          <span id="ovPctVal" class="mono">-</span>
+        </div>
+        <div class="bar-wrap"><div id="ovPctBar" class="bar-fill" style="width:0%"></div></div>
+      </div>
+    </div>
+
+    <div class="card" id="convActionsCard">
+      <div class="card-title"><span>当前会话快捷操作</span><span class="muted">通过对话直接触发</span></div>
+      <div class="row">
+        <button class="btn primary" id="btnTriggerHandoff">立即交接并续跑</button>
+        <button class="btn" id="btnTriggerSave">仅保存进度</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>Dry-Run 模拟测试</span><span class="muted">不写锁、不开新会话</span></div>
+      <div class="grid2">
+        <label class="field">模拟 Token 数
+          <input type="number" id="dryTokens" value="260000" step="10000" min="0" />
+        </label>
+        <label class="field">模拟窗口占比 (%)
+          <input type="number" id="dryPercent" value="26" step="5" min="0" max="100" />
+        </label>
+      </div>
+      <div class="row">
+        <button class="btn" id="btnDryRun">运行模拟检测</button>
+        <span id="dryBadge" class="pill hidden"></span>
+      </div>
+      <pre id="dryOut" class="out hidden"></pre>
+    </div>
+  </section>
+
+  <!-- TAB 2: Lineage -->
+  <section id="tab-lineage" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:10px;">
+    <div class="card">
+      <div class="card-title">
+        <span>交接血缘链与触发记录（<span id="linCount">0</span>）</span>
+        <button class="btn sm" id="btnPruneOld">清理 7 天前旧标记</button>
+      </div>
+      <div id="lineageList" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+  </section>
+
+  <!-- TAB 3: HANDOFF.md Editor -->
+  <section id="tab-handoff" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:10px;">
+    <div class="card">
+      <div class="card-title"><span>选择 HANDOFF.md / 隔离快照</span></div>
+      <div class="row">
+        <select id="fileSelect" style="flex:1;min-width:200px;"></select>
+        <button class="btn sm" id="btnReloadFile">重新加载</button>
+      </div>
+      <div id="filePathHint" class="muted mono"></div>
+      <div id="constraintsPreview" class="constraints-box hidden">
+        <strong>当前不可变红线（Section 2）</strong>
+        <ul id="constraintsList"></ul>
+      </div>
+      <textarea id="fileEditor" placeholder="选择一个 HANDOFF.md 文件进行查看或编辑…"></textarea>
+      <div class="grid2">
+        <label class="field">新会话标题（直接续跑时使用）
+          <input type="text" id="spawnTitle" value="[续] 接棒继续开发" />
+        </label>
+        <label class="field">模型覆写（留空按策略继承）
+          <input type="text" id="spawnModel" placeholder="inherit / pro / flash / 具体模型ID" />
+        </label>
+      </div>
+      <div class="row">
+        <button class="btn primary" id="btnSaveFile">保存修改</button>
+        <button class="btn" id="btnSpawnFromFile">按此文档立即开新会话续跑</button>
+      </div>
+      <div id="spawnResult" class="muted mono hidden"></div>
+    </div>
+  </section>
+
+  <!-- TAB 4: Settings -->
+  <section id="tab-settings" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:10px;">
+    <div class="card">
+      <div class="card-title"><span>阈值与自动交接策略</span></div>
+      <label class="row" style="cursor:pointer;">
+        <input type="checkbox" id="cfgEnabled" />
+        <span>启用自动阈值交接（关闭后仍保留手动口令「交接 / 保存进度 / 接着干」）</span>
+      </label>
+      <div class="grid2">
+        <label class="field">软阈值占比 (%)
+          <input type="number" id="cfgSoftPct" min="0" max="100" />
+        </label>
+        <label class="field">软阈值 Token
+          <input type="number" id="cfgSoftTok" min="0" step="10000" />
+        </label>
+        <label class="field">硬阈值占比 (%)
+          <input type="number" id="cfgHardPct" min="0" max="100" />
+        </label>
+        <label class="field">硬阈值 Token
+          <input type="number" id="cfgHardTok" min="0" step="10000" />
+        </label>
+        <label class="field">静默存档步进占比 (+%)
+          <input type="number" id="cfgStepPct" min="0" max="100" />
+        </label>
+        <label class="field">静默存档步进 Token (+)
+          <input type="number" id="cfgStepTok" min="0" step="10000" />
+        </label>
+        <label class="field">最大自动接力深度（0=不限）
+          <input type="number" id="cfgMaxDepth" min="0" max="20" />
+        </label>
+        <label class="field">新会话模型策略
+          <input type="text" id="cfgModel" placeholder="inherit / pro / flash / flash_lite" />
+        </label>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>模型上下文窗口表（modelMaxTokens）</span>
+        <button class="btn sm" id="btnAddModelRow">+ 新增模型前缀</button>
+      </div>
+      <table>
+        <thead><tr><th>模型前缀</th><th>最大窗口 (Tokens)</th><th style="width:60px;">操作</th></tr></thead>
+        <tbody id="modelTableBody"></tbody>
+      </table>
+      <div class="row">
+        <button class="btn primary" id="btnSaveConfig">保存全部配置</button>
+      </div>
+    </div>
+  </section>
+</div>
+<div id="toast" class="toast"></div>
+<script>/*__APP_BUNDLE__*/</script>
+</body>
+</html>
