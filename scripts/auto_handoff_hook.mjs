@@ -249,9 +249,26 @@ async function flushPendingSpawn(conversationId) {
     // Best-effort remove before spawning to avoid double-spawn.
   }
 
-  const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS;
-  const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN;
-  if (!lsAddress || !csrfToken || !job?.payload) return true;
+  const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS || job?.lsAddress || "";
+  const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN || job?.csrfToken || "";
+  const flushLogPath = path.join(getAppDataDir(), "handoffs", ".last_flush.json");
+  const writeFlushLog = (record) => {
+    try {
+      fs.mkdirSync(path.dirname(flushLogPath), { recursive: true });
+      fs.writeFileSync(
+        flushLogPath,
+        JSON.stringify({ at: new Date().toISOString(), conversationId, ...record }, null, 2),
+        "utf8"
+      );
+    } catch {
+      // Best-effort diagnostic log.
+    }
+  };
+
+  if (!lsAddress || !csrfToken || !job?.payload) {
+    writeFlushLog({ ok: false, error: "missing lsAddress/csrfToken/payload" });
+    return true;
+  }
 
   // Brief settle delay so parent's final reply updateTime is strictly earlier.
   await new Promise((r) => setTimeout(r, 1000));
@@ -270,15 +287,19 @@ async function flushPendingSpawn(conversationId) {
         signal: AbortSignal.timeout(6000),
       }
     );
+    const text = await res.text();
     if (res.ok) {
-      const data = await res.json();
+      const data = JSON.parse(text);
       const childId = data?.conversation?.id || "";
       if (childId) {
         markParentSpawned(conversationId, childId);
       }
+      writeFlushLog({ ok: true, status: res.status, childId });
+    } else {
+      writeFlushLog({ ok: false, status: res.status, error: text.slice(0, 300) });
     }
-  } catch {
-    // Non-fatal: never block Stop hook exit.
+  } catch (err) {
+    writeFlushLog({ ok: false, error: err?.message || String(err) });
   }
   return true;
 }

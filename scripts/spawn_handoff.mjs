@@ -272,12 +272,14 @@ async function main() {
         {
           parentConvId,
           createdAt: new Date().toISOString(),
+          lsAddress,
+          csrfToken,
           payload,
         },
         null,
         2
       ),
-      "utf8"
+      { encoding: "utf8", mode: 0o600 }
     );
 
     const out = {
