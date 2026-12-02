@@ -78,8 +78,8 @@ user. Never write "confirm whether the user wants...".>
 1. <Exact, immediately executable first step>
 2. <Subsequent step>
 
-## 6. 必读关键文件 (Key Files)
-- `<absolute-or-repo-relative path>` — <why it matters>
+## 6. 按需参考文件 (Reference Files — 仅列未完成步骤会碰到的路径，禁止开局全量预读)
+- `<absolute-or-repo-relative path>` — <why it matters; omit already-finished files>
 ```
 
 ### Step 3: Automatically Spawn the Next Conversation

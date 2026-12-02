@@ -93,8 +93,8 @@
   <div class="tabs" role="tablist">
     <button class="tab active" data-tab="overview">概览 & 操作台</button>
     <button class="tab" data-tab="lineage">血缘 & 历史</button>
-    <button class="tab" data-tab="handoff">交接文档 & 红线</button>
-    <button class="tab" data-tab="settings">阈值与策略</button>
+    <button class="tab" data-tab="handoff">项目配置 & 快照</button>
+    <button class="tab" data-tab="settings">全局默认策略</button>
   </div>
 
   <!-- TAB 1: Overview -->
@@ -158,40 +158,80 @@
     </div>
   </section>
 
-  <!-- TAB 3: HANDOFF.md Editor -->
+  <!-- TAB 3: Project Config & Isolated Snapshots -->
   <section id="tab-handoff" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:10px;">
     <div class="card">
-      <div class="card-title"><span>选择 HANDOFF.md / 隔离快照</span></div>
+      <div class="card-title">
+        <span>选择项目（各项目独立配置，互不串台）</span>
+        <span id="projBadge" class="pill">继承全局</span>
+      </div>
+      <div class="row">
+        <select id="projectSelect" style="flex:1;min-width:220px;"></select>
+      </div>
+      <div id="projectPathHint" class="muted mono"></div>
+    </div>
+
+    <div class="card" id="projectConfigCard">
+      <div class="card-title">
+        <span>本项目专属配置（.agent/handoff.config.json）</span>
+        <span class="muted">留空即继承全局默认值</span>
+      </div>
+      <div class="grid2">
+        <label class="field">软阈值 Token 覆写（留空继承全局）
+          <input type="number" id="projSoftTok" placeholder="继承全局" min="0" step="10000" />
+        </label>
+        <label class="field">硬阈值 Token 覆写（留空继承全局）
+          <input type="number" id="projHardTok" placeholder="继承全局" min="0" step="10000" />
+        </label>
+        <label class="field">模型策略覆写（留空继承全局）
+          <input type="text" id="projModel" placeholder="继承全局（如 inherit / pro）" />
+        </label>
+        <label class="field">最大接力深度覆写（留空继承全局）
+          <input type="number" id="projMaxDepth" placeholder="继承全局" min="0" max="20" />
+        </label>
+      </div>
+      <label class="field">本项目固定红线（每行一条，仅在本项目交接时自动注入第 2 节）
+        <textarea id="projConstraints" style="min-height:92px;" placeholder="例如：严禁修改或回退工作区里的无关改动&#10;未经明确指令禁止 git push"></textarea>
+      </label>
+      <div class="row">
+        <button class="btn primary" id="btnSaveProjectConfig">保存本项目配置</button>
+        <button class="btn danger" id="btnResetProjectConfig">恢复继承全局默认</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title"><span>本项目会话快照（仅显示当前选中项目）</span></div>
       <div class="row">
         <select id="fileSelect" style="flex:1;min-width:200px;"></select>
         <button class="btn sm" id="btnReloadFile">重新加载</button>
       </div>
       <div id="filePathHint" class="muted mono"></div>
       <div id="constraintsPreview" class="constraints-box hidden">
-        <strong>当前不可变红线（Section 2）</strong>
+        <strong>该快照中的不可变红线（Section 2）</strong>
         <ul id="constraintsList"></ul>
       </div>
-      <textarea id="fileEditor" placeholder="选择一个 HANDOFF.md 文件进行查看或编辑…"></textarea>
+      <textarea id="fileEditor" placeholder="当前项目暂无 HANDOFF.md 或会话快照…"></textarea>
       <div class="grid2">
-        <label class="field">新会话标题（直接续跑时使用）
+        <label class="field">新会话标题（按此快照续跑时使用）
           <input type="text" id="spawnTitle" value="[续] 接棒继续开发" />
         </label>
-        <label class="field">模型覆写（留空按策略继承）
+        <label class="field">模型覆写（留空按项目/全局策略）
           <input type="text" id="spawnModel" placeholder="inherit / pro / flash / 具体模型ID" />
         </label>
       </div>
       <div class="row">
-        <button class="btn primary" id="btnSaveFile">保存修改</button>
-        <button class="btn" id="btnSpawnFromFile">按此文档立即开新会话续跑</button>
+        <button class="btn primary" id="btnSaveFile">保存快照修改</button>
+        <button class="btn" id="btnSpawnFromFile">按此快照立即开新会话续跑</button>
       </div>
       <div id="spawnResult" class="muted mono hidden"></div>
     </div>
   </section>
 
-  <!-- TAB 4: Settings -->
+  <!-- TAB 4: Global Settings -->
   <section id="tab-settings" class="tab-panel hidden" style="display:flex;flex-direction:column;gap:10px;">
     <div class="card">
-      <div class="card-title"><span>阈值与自动交接策略</span></div>
+      <div class="card-title"><span>全局默认策略（config.json）</span><span class="muted">不含任何具体项目红线</span></div>
+      <div class="muted">此处仅配置所有项目共享的默认引擎参数；各项目专属阈值或固定红线请在「项目配置 & 快照」里按项目单独配置。</div>
       <label class="row" style="cursor:pointer;">
         <input type="checkbox" id="cfgEnabled" />
         <span>启用自动阈值交接（关闭后仍保留手动口令「交接 / 保存进度 / 接着干」）</span>

@@ -177,12 +177,60 @@ function updateConstraintsPreview(md) {
   box.classList.remove("hidden");
 }
 
-function renderFileList() {
-  const files = state?.handoffFiles || [];
+function getSelectedProject() {
+  const projects = state?.projects || [];
+  const ws = $("projectSelect").value;
+  return projects.find((p) => p.workspace === ws) || projects[0] || null;
+}
+
+function renderProjectPanel() {
+  const projects = state?.projects || [];
+  const pSel = $("projectSelect");
+  const prevWs = pSel.value;
+  if (projects.length === 0) {
+    pSel.innerHTML = `<option value="">未发现本地项目工作区</option>`;
+    $("projectPathHint").textContent = "";
+    $("projectConfigCard").classList.add("hidden");
+    $("fileSelect").innerHTML = `<option value="">暂无快照</option>`;
+    $("fileEditor").value = "";
+    $("constraintsPreview").classList.add("hidden");
+    return;
+  }
+  $("projectConfigCard").classList.remove("hidden");
+  pSel.innerHTML = projects
+    .map(
+      (p) =>
+        `<option value="${escapeHtml(p.workspace)}">${escapeHtml(p.name)}${p.hasCustomConfig ? " [已自定义]" : ""} (${p.files.length} 快照)</option>`
+    )
+    .join("");
+  if (prevWs && projects.some((p) => p.workspace === prevWs)) {
+    pSel.value = prevWs;
+  }
+  renderSelectedProjectDetails();
+}
+
+function renderSelectedProjectDetails() {
+  const proj = getSelectedProject();
+  if (!proj) return;
+  $("projectPathHint").textContent = proj.workspace;
+  const badge = $("projBadge");
+  badge.textContent = proj.hasCustomConfig ? "已启用项目级覆写" : "继承全局默认";
+  badge.className = `pill ${proj.hasCustomConfig ? "info" : ""}`;
+
+  const pc = proj.projectConfig || {};
+  $("projSoftTok").value = pc.thresholdTokens ?? "";
+  $("projHardTok").value = pc.hardThresholdTokens ?? "";
+  $("projModel").value = pc.newSessionModel ?? "";
+  $("projMaxDepth").value = pc.maxAutoHandoffDepth ?? "";
+  $("projConstraints").value = Array.isArray(pc.projectConstraints)
+    ? pc.projectConstraints.join("\n")
+    : "";
+
+  const files = proj.files || [];
   const sel = $("fileSelect");
   const prev = sel.value;
   if (files.length === 0) {
-    sel.innerHTML = `<option value="">未发现 HANDOFF.md 文件</option>`;
+    sel.innerHTML = `<option value="">本项目暂无 HANDOFF.md / 会话快照</option>`;
     $("filePathHint").textContent = "";
     $("fileEditor").value = "";
     $("constraintsPreview").classList.add("hidden");
@@ -253,7 +301,7 @@ function renderAll(newState) {
   state = newState;
   renderOverview();
   renderLineage();
-  renderFileList();
+  renderProjectPanel();
   renderSettings();
 }
 
@@ -343,6 +391,56 @@ $("btnPruneOld").addEventListener("click", async () => {
     toast(`已清理 ${res.structuredContent?.removed ?? 0} 条 7 天前旧标记`);
   } catch (e) {
     toast("清理失败：" + (e?.message || e));
+  }
+});
+
+$("projectSelect").addEventListener("change", () => renderSelectedProjectDetails());
+
+$("btnSaveProjectConfig").addEventListener("click", async () => {
+  const proj = getSelectedProject();
+  if (!proj) return;
+  const constraints = $("projConstraints")
+    .value.split(/\r?\n/)
+    .map((l) => l.replace(/^[-*]\s*/, "").trim())
+    .filter(Boolean);
+  const args = {
+    workspace: proj.workspace,
+    projectConstraints: constraints,
+  };
+  if ($("projSoftTok").value !== "") args.thresholdTokens = Number($("projSoftTok").value);
+  if ($("projHardTok").value !== "") args.hardThresholdTokens = Number($("projHardTok").value);
+  if ($("projModel").value.trim()) args.newSessionModel = $("projModel").value.trim();
+  if ($("projMaxDepth").value !== "") args.maxAutoHandoffDepth = Number($("projMaxDepth").value);
+  try {
+    const res = await app.callServerTool({
+      name: "handoff_save_project_config",
+      arguments: args,
+    });
+    if (res.structuredContent?.projects) {
+      state.projects = res.structuredContent.projects;
+      renderProjectPanel();
+    }
+    toast(`已保存项目「${proj.name}」的独立配置`);
+  } catch (e) {
+    toast("保存失败：" + (e?.message || e));
+  }
+});
+
+$("btnResetProjectConfig").addEventListener("click", async () => {
+  const proj = getSelectedProject();
+  if (!proj) return;
+  try {
+    const res = await app.callServerTool({
+      name: "handoff_save_project_config",
+      arguments: { workspace: proj.workspace, reset: true },
+    });
+    if (res.structuredContent?.projects) {
+      state.projects = res.structuredContent.projects;
+      renderProjectPanel();
+    }
+    toast(`项目「${proj.name}」已恢复继承全局默认`);
+  } catch (e) {
+    toast("重置失败：" + (e?.message || e));
   }
 });
 

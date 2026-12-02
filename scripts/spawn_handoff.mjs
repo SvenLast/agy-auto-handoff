@@ -8,6 +8,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  ensureGitAgentExcludes,
   getAppDataDir,
   getLatestTranscriptModel,
   getMarkerPath,
@@ -19,8 +20,8 @@ import {
 
 const MAX_INLINE_CHARS = 12000;
 
-function loadDefaultModel() {
-  const cfg = loadConfig();
+function loadDefaultModel(cwd) {
+  const cfg = loadConfig(cwd);
   if (typeof cfg.newSessionModel === "string" && cfg.newSessionModel.trim()) {
     return cfg.newSessionModel.trim();
   }
@@ -37,7 +38,7 @@ function parseArgs(argv) {
   const opts = {
     state: "",
     title: "",
-    model: loadDefaultModel(),
+    model: "",
     mode: "resume",
     depth: 0,
     tags: ["handoff"],
@@ -77,28 +78,9 @@ function resolveModel(requestedModel, parentConvId) {
 }
 
 function ensureGitExclude(statePath) {
-  try {
-    const stateDir = path.dirname(statePath);
-    if (path.basename(stateDir) !== ".agent") return;
-    const repoRoot = path.dirname(stateDir);
-    const excludePath = path.join(repoRoot, ".git", "info", "exclude");
-    if (!fs.existsSync(excludePath)) return;
-
-    const existing = fs.readFileSync(excludePath, "utf8");
-    const lines = existing.split(/\r?\n/).map((l) => l.trim());
-    const needed = [".agent/HANDOFF.md", ".agent/handoffs/"].filter(
-      (entry) => !lines.includes(entry)
-    );
-    if (needed.length === 0) return;
-
-    const suffix =
-      (existing.endsWith("\n") || existing.length === 0 ? "" : "\n") +
-      needed.join("\n") +
-      "\n";
-    fs.appendFileSync(excludePath, suffix, "utf8");
-  } catch {
-    // Non-fatal: git exclude is best-effort.
-  }
+  const stateDir = path.dirname(statePath);
+  if (path.basename(stateDir) !== ".agent") return;
+  ensureGitAgentExcludes(path.dirname(stateDir));
 }
 
 /**
@@ -174,7 +156,16 @@ async function main() {
   const projectId = process.env.ANTIGRAVITY_PROJECT_ID || "";
   const parentConvId = process.env.ANTIGRAVITY_CONVERSATION_ID || "";
 
-  const resolvedModel = resolveModel(opts.model, parentConvId);
+  const stateDir = path.dirname(statePath);
+  const workspaceDir =
+    path.basename(stateDir) === ".agent"
+      ? path.dirname(stateDir)
+      : path.basename(stateDir) === "handoffs" &&
+          path.basename(path.dirname(stateDir)) === ".agent"
+        ? path.dirname(path.dirname(stateDir))
+        : process.cwd();
+  const requestedModel = opts.model || loadDefaultModel(workspaceDir);
+  const resolvedModel = resolveModel(requestedModel, parentConvId);
   const targetStatePath = prepareSnapshotPath(statePath, parentConvId, opts.dryRun);
 
   const title = opts.title || "[续] 接棒继续开发";
@@ -194,7 +185,7 @@ async function main() {
           truncated
             ? `下方为交接状态节选（如需完整内容可补读 ${targetStatePath}）；**无需读取 session-handoff/SKILL.md**。`
             : `完整交接状态已直接附在下方，**无需再读取 HANDOFF.md 或 session-handoff/SKILL.md**，第一轮请直接进入执行。`,
-          `执行纪律：用 1-2 行简述当前目标，然后立刻直接执行「5. 新会话第一件事 (Next Action)」及其后续步骤，一直做到该任务完成；严格遵守「2. 不可变红线与已拍板决策」。`,
+          `执行纪律：用 1-2 行简述当前目标，然后立刻直接执行「5. 新会话第一件事 (Next Action)」及其后续步骤，一直做到该任务完成；严格遵守「2. 不可变红线与已拍板决策」。第 6 节「按需参考文件」仅在实际用到时再读，禁止开局全量预读。`,
           `严禁向用户反问“是否继续/请确认下一步/选哪个方案”；有多个可行方向时自行选最合理的一个并执行。仅当遇到不可逆或越权操作（push、删除数据、生产部署等红线未授权的动作）时才暂停询问。`,
           "",
           "---",

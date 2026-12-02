@@ -15,11 +15,14 @@ import {
   CONFIG_PATH,
   DEFAULT_CONFIG,
   PLUGIN_ROOT,
+  ensureGitAgentExcludes,
   findLatestTranscriptEntry,
   getAppDataDir,
   getMarkerPath,
+  getProjectConfigPath,
   getTranscriptPath,
-  loadConfig,
+  loadGlobalConfig,
+  loadProjectConfig,
   pruneOldFiles,
   sanitizeId,
 } from "./lib.mjs";
@@ -161,17 +164,14 @@ function getLatestBrainSession(config) {
   };
 }
 
-function discoverHandoffFiles() {
-  const seen = new Set();
+function collectProjectFiles(workspace) {
   const files = [];
-
-  const addFile = (filePath, kind, label) => {
+  const add = (filePath, kind, label) => {
     try {
       const resolved = path.resolve(filePath);
-      if (seen.has(resolved) || !fs.existsSync(resolved)) return;
+      if (!fs.existsSync(resolved)) return;
       const st = fs.statSync(resolved);
       if (!st.isFile()) return;
-      seen.add(resolved);
       files.push({
         path: resolved,
         kind,
@@ -181,39 +181,45 @@ function discoverHandoffFiles() {
         mtimeMs: st.mtimeMs,
       });
     } catch {
-      // Ignore inaccessible path.
+      // Ignore inaccessible file.
+    }
+  };
+  add(path.join(workspace, ".agent", "HANDOFF.md"), "workspace", "HANDOFF.md（最新入口）");
+  const snapDir = path.join(workspace, ".agent", "handoffs");
+  if (fs.existsSync(snapDir)) {
+    for (const name of fs.readdirSync(snapDir)) {
+      if (name.endsWith(".md")) {
+        add(path.join(snapDir, name), "snapshot", `会话快照: ${name}`);
+      }
+    }
+  }
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return files;
+}
+
+function discoverProjects() {
+  const wsMap = new Map();
+
+  const registerWs = (wsPath, mtimeMs = 0) => {
+    try {
+      const resolved = path.resolve(wsPath);
+      if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) return;
+      const prev = wsMap.get(resolved) || 0;
+      if (mtimeMs >= prev) wsMap.set(resolved, mtimeMs);
+    } catch {
+      // Ignore invalid workspace.
     }
   };
 
-  // 1. Global fallback HANDOFF.md and global snapshots
-  const globalDir = path.join(getAppDataDir(), "handoffs");
-  addFile(path.join(globalDir, "HANDOFF.md"), "global", "全局 HANDOFF.md");
-  if (fs.existsSync(globalDir)) {
-    for (const name of fs.readdirSync(globalDir)) {
-      if (name.endsWith(".md") && name !== "HANDOFF.md") {
-        addFile(path.join(globalDir, name), "snapshot", `全局快照: ${name}`);
-      }
-    }
+  // 1. Current cwd if it looks like a project
+  if (
+    fs.existsSync(path.join(process.cwd(), ".git")) ||
+    fs.existsSync(path.join(process.cwd(), ".agent"))
+  ) {
+    registerWs(process.cwd(), Date.now());
   }
 
-  // 2. Current working directory workspace (if applicable)
-  const cwdHandoff = path.join(process.cwd(), ".agent", "HANDOFF.md");
-  addFile(cwdHandoff, "workspace", `${path.basename(process.cwd())} / HANDOFF.md`);
-  const cwdSnapDir = path.join(process.cwd(), ".agent", "handoffs");
-  if (fs.existsSync(cwdSnapDir)) {
-    for (const name of fs.readdirSync(cwdSnapDir)) {
-      if (name.endsWith(".md")) {
-        addFile(
-          path.join(cwdSnapDir, name),
-          "snapshot",
-          `${path.basename(process.cwd())} / ${name}`
-        );
-      }
-    }
-  }
-
-  // 3. Scan workspace paths referenced in recent HANDOFF / brain transcripts?
-  // Also check common workspace roots mentioned in global HANDOFF.md or recent sessions.
+  // 2. Workspaces referenced in recent transcripts
   const brainDir = path.join(getAppDataDir(), "brain");
   if (fs.existsSync(brainDir)) {
     const dirs = fs
@@ -228,11 +234,10 @@ function discoverHandoffFiles() {
       })
       .filter(Boolean)
       .sort((a, b) => b.mtimeMs - a.mtimeMs)
-      .slice(0, 12);
+      .slice(0, 16);
 
     for (const d of dirs) {
       try {
-        // Read first 4KB of transcript to spot SessionStart workspace path.
         const fd = fs.openSync(d.p, "r");
         const buf = Buffer.allocUnsafe(4096);
         const n = fs.readSync(fd, buf, 0, 4096, 0);
@@ -240,17 +245,7 @@ function discoverHandoffFiles() {
         const head = buf.subarray(0, n).toString("utf8");
         const m = /Workspace:\s*([^\r\n\\"]+(?:\\\\[^\r\n\\"]+)*)/.exec(head);
         if (m && m[1]) {
-          const ws = m[1].replace(/\\\\/g, "\\").trim();
-          const wsHandoff = path.join(ws, ".agent", "HANDOFF.md");
-          addFile(wsHandoff, "workspace", `${path.basename(ws)} / HANDOFF.md`);
-          const wsSnapDir = path.join(ws, ".agent", "handoffs");
-          if (fs.existsSync(wsSnapDir)) {
-            for (const f of fs.readdirSync(wsSnapDir)) {
-              if (f.endsWith(".md")) {
-                addFile(path.join(wsSnapDir, f), "snapshot", `${path.basename(ws)} / ${f}`);
-              }
-            }
-          }
+          registerWs(m[1].replace(/\\\\/g, "\\").trim(), d.mtimeMs);
         }
       } catch {
         // Best-effort discovery.
@@ -258,8 +253,68 @@ function discoverHandoffFiles() {
     }
   }
 
-  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return files;
+  const projects = [];
+  for (const [workspace, mtimeMs] of wsMap.entries()) {
+    const projCfg = loadProjectConfig(workspace);
+    const files = collectProjectFiles(workspace);
+    const latestFileMs = files[0]?.mtimeMs || 0;
+    projects.push({
+      workspace,
+      name: path.basename(workspace) || workspace,
+      configPath: getProjectConfigPath(workspace),
+      hasCustomConfig: Boolean(projCfg),
+      projectConfig: projCfg || {},
+      files,
+      sortMs: Math.max(mtimeMs, latestFileMs),
+    });
+  }
+  projects.sort((a, b) => b.sortMs - a.sortMs);
+  return projects;
+}
+
+function saveProjectConfig(args) {
+  const workspace = String(args.workspace || "").trim();
+  if (!workspace) {
+    throw new Error("workspace is required");
+  }
+  const resolved = path.resolve(workspace);
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+    throw new Error(`workspace directory not found: ${resolved}`);
+  }
+  const cfgPath = getProjectConfigPath(resolved);
+  if (args.reset) {
+    if (fs.existsSync(cfgPath)) fs.unlinkSync(cfgPath);
+    return { reset: true, configPath: cfgPath, projectConfig: {} };
+  }
+
+  const next = {};
+  if (typeof args.enabled === "boolean") next.enabled = args.enabled;
+  for (const [k, min, max] of [
+    ["thresholdPercent", 0, 100],
+    ["thresholdTokens", 0, 5000000],
+    ["hardThresholdPercent", 0, 100],
+    ["hardThresholdTokens", 0, 5000000],
+    ["maxAutoHandoffDepth", 0, 20],
+  ]) {
+    if (args[k] !== undefined && args[k] !== null && args[k] !== "") {
+      const n = Number(args[k]);
+      if (Number.isFinite(n)) next[k] = Math.min(max, Math.max(min, Math.floor(n)));
+    }
+  }
+  if (typeof args.newSessionModel === "string" && args.newSessionModel.trim()) {
+    next.newSessionModel = args.newSessionModel.trim();
+  }
+  if (Array.isArray(args.projectConstraints)) {
+    const cleaned = args.projectConstraints
+      .map((s) => String(s || "").trim())
+      .filter(Boolean);
+    if (cleaned.length > 0) next.projectConstraints = cleaned;
+  }
+
+  fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
+  fs.writeFileSync(cfgPath, JSON.stringify(next, null, 2) + "\n", "utf8");
+  ensureGitAgentExcludes(resolved);
+  return { reset: false, configPath: cfgPath, projectConfig: next };
 }
 
 function isAllowedHandoffPath(targetPath) {
@@ -276,7 +331,7 @@ function isAllowedHandoffPath(targetPath) {
 }
 
 async function buildDashboardState() {
-  const config = loadConfig();
+  const config = loadGlobalConfig();
   const markers = listMarkers();
   const convs = await fetchRecentConversations();
   const convMap = new Map(convs.map((c) => [c.id, c]));
@@ -293,13 +348,13 @@ async function buildDashboardState() {
     };
   });
 
-  const handoffFiles = discoverHandoffFiles();
+  const projects = discoverProjects();
   const currentSession = getLatestBrainSession(config);
 
   return {
     config,
     lineage,
-    handoffFiles,
+    projects,
     currentSession,
     pluginRoot: PLUGIN_ROOT,
     generatedAt: new Date().toISOString(),
@@ -307,7 +362,7 @@ async function buildDashboardState() {
 }
 
 function validateAndSaveConfig(patch) {
-  const current = loadConfig();
+  const current = loadGlobalConfig();
   const next = {
     ...DEFAULT_CONFIG,
     ...current,
@@ -446,6 +501,27 @@ const TOOLS = [
     _meta: { ui: { visibility: ["app"] } },
   },
   {
+    name: "handoff_save_project_config",
+    description: "Save or reset per-project overrides and projectConstraints in <workspace>/.agent/handoff.config.json.",
+    inputSchema: {
+      type: "object",
+      required: ["workspace"],
+      properties: {
+        workspace: { type: "string" },
+        reset: { type: "boolean" },
+        enabled: { type: "boolean" },
+        thresholdPercent: { type: "number" },
+        thresholdTokens: { type: "number" },
+        hardThresholdPercent: { type: "number" },
+        hardThresholdTokens: { type: "number" },
+        maxAutoHandoffDepth: { type: "number" },
+        newSessionModel: { type: "string" },
+        projectConstraints: { type: "array", items: { type: "string" } },
+      },
+    },
+    _meta: { ui: { visibility: ["app"] } },
+  },
+  {
     name: "handoff_unlock_session",
     description: "Remove a session trigger lock or prune markers older than 7 days.",
     inputSchema: {
@@ -516,7 +592,7 @@ async function handleToolCall(name, args = {}) {
       content: [
         {
           type: "text",
-          text: `Auto Handoff console loaded (enabled=${state.config.enabled}, soft=${state.config.thresholdPercent}%/${state.config.thresholdTokens}, hard=${state.config.hardThresholdPercent}%/${state.config.hardThresholdTokens}, lineage=${state.lineage.length}, files=${state.handoffFiles.length}).`,
+          text: `Auto Handoff console loaded (enabled=${state.config.enabled}, soft=${state.config.thresholdPercent}%/${state.config.thresholdTokens}, hard=${state.config.hardThresholdPercent}%/${state.config.hardThresholdTokens}, lineage=${state.lineage.length}, projects=${state.projects.length}).`,
         },
       ],
       structuredContent: state,
@@ -526,9 +602,25 @@ async function handleToolCall(name, args = {}) {
   if (name === "handoff_save_config") {
     const saved = validateAndSaveConfig(args);
     return {
-      content: [{ type: "text", text: "Config saved." }],
+      content: [{ type: "text", text: "Global config saved." }],
       structuredContent: { ok: true, config: saved },
     };
+  }
+
+  if (name === "handoff_save_project_config") {
+    try {
+      const saved = saveProjectConfig(args);
+      const projects = discoverProjects();
+      return {
+        content: [{ type: "text", text: saved.reset ? "Project config reset to global defaults." : "Project config saved." }],
+        structuredContent: { ok: true, ...saved, projects },
+      };
+    } catch (err) {
+      return {
+        isError: true,
+        content: [{ type: "text", text: err?.message || String(err) }],
+      };
+    }
   }
 
   if (name === "handoff_unlock_session") {

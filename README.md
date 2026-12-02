@@ -21,11 +21,15 @@
   - 自动跳过子代理（Subagent）会话；
   - 开新会话时复制为按源会话 ID 隔离的 `.agent/handoffs/<convId>.md` 并自动追加到 `.git/info/exclude`；
   - 仅从 `transcript.jsonl` 尾部按块读取（64KB 起步），并自动清理 7 天前旧标记与快照。
+- **三层隔离（全局 / 项目 / 会话）**：
+  - **全局 `config.json`**：仅放通用引擎参数（默认阈值、模型窗口表、接力深度上限），绝不混入具体项目红线或文件；
+  - **项目 `<workspace>/.agent/handoff.config.json`**（自动进 `.git/info/exclude`）：按项目单独覆写阈值/模型，并配置该项目专属固定红线（`projectConstraints`），绝不串台；
+  - **会话 `<workspace>/.agent/handoffs/<convId>.md`**：按源会话 ID 隔离的动态快照，第 6 节改为「按需参考文件」防止开局盲读浪费 Token。
 - **可视化控制台（Antigravity 原生 MCP App）**：内置零外部依赖的本地 MCP Server 与单文件 UI，同时支持左侧全局导航与会话右侧辅助面板（自动同步暗色/亮色主题）：
   - 实时上下文水位进度条 + 一键交接 / 保存进度 / Dry-Run 模拟测试；
   - 交接血缘链与触发历史（支持一键解除触发锁、清理 7 天前旧标记）；
-  - `HANDOFF.md` 与隔离快照在线编辑、第 2 节「不可变红线」提取预览，支持改完直接开新会话续跑；
-  - 可视化阈值、模型策略与 `modelMaxTokens` 窗口表编辑器，保存即生效。
+  - **项目配置 & 快照**：按项目目录切换，独立编辑本项目覆写配置与固定红线，并只查看/编辑该项目自己的快照；
+  - **全局默认策略**：纯全局参数与 `modelMaxTokens` 窗口表编辑器，保存即生效。
 - **零外部依赖、跨平台**：仅需 Node.js（18+），Windows / macOS / Linux 通用。
 
 ## 安装方式（1 步搞定）

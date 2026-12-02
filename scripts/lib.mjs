@@ -44,7 +44,12 @@ export function getAppDataDir() {
   );
 }
 
-export function loadConfig() {
+export function getProjectConfigPath(cwd) {
+  if (!cwd) return null;
+  return path.join(path.resolve(cwd), ".agent", "handoff.config.json");
+}
+
+export function loadGlobalConfig() {
   try {
     const raw = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
     return {
@@ -60,6 +65,76 @@ export function loadConfig() {
       ...DEFAULT_CONFIG,
       modelMaxTokens: { ...DEFAULT_CONFIG.modelMaxTokens },
     };
+  }
+}
+
+export function loadProjectConfig(cwd) {
+  const p = getProjectConfigPath(cwd);
+  if (!p || !fs.existsSync(p)) return null;
+  try {
+    const raw = JSON.parse(fs.readFileSync(p, "utf8"));
+    return raw && typeof raw === "object" ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadConfig(cwd = "") {
+  const globalCfg = loadGlobalConfig();
+  const projCfg = cwd ? loadProjectConfig(cwd) : null;
+  if (!projCfg) {
+    return { ...globalCfg, projectConstraints: [] };
+  }
+  const constraints = Array.isArray(projCfg.projectConstraints)
+    ? projCfg.projectConstraints.map((s) => String(s || "").trim()).filter(Boolean)
+    : [];
+  const merged = {
+    ...globalCfg,
+    modelMaxTokens: {
+      ...globalCfg.modelMaxTokens,
+      ...(projCfg.modelMaxTokens || {}),
+    },
+    projectConstraints: constraints,
+  };
+  for (const key of [
+    "enabled",
+    "thresholdPercent",
+    "thresholdTokens",
+    "hardThresholdPercent",
+    "hardThresholdTokens",
+    "retriggerStepPercent",
+    "retriggerStepTokens",
+    "maxAutoHandoffDepth",
+    "newSessionModel",
+    "defaultMaxTokens",
+  ]) {
+    if (projCfg[key] !== undefined && projCfg[key] !== null && projCfg[key] !== "") {
+      merged[key] = projCfg[key];
+    }
+  }
+  return merged;
+}
+
+export function ensureGitAgentExcludes(workspaceDir) {
+  try {
+    if (!workspaceDir) return;
+    const excludePath = path.join(path.resolve(workspaceDir), ".git", "info", "exclude");
+    if (!fs.existsSync(excludePath)) return;
+    const existing = fs.readFileSync(excludePath, "utf8");
+    const lines = existing.split(/\r?\n/).map((l) => l.trim());
+    const needed = [
+      ".agent/HANDOFF.md",
+      ".agent/handoffs/",
+      ".agent/handoff.config.json",
+    ].filter((entry) => !lines.includes(entry));
+    if (needed.length === 0) return;
+    const suffix =
+      (existing.endsWith("\n") || existing.length === 0 ? "" : "\n") +
+      needed.join("\n") +
+      "\n";
+    fs.appendFileSync(excludePath, suffix, "utf8");
+  } catch {
+    // Best-effort only.
   }
 }
 

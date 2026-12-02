@@ -191,12 +191,13 @@ function outputAndExit(obj) {
 }
 
 async function main() {
-  const config = loadConfig();
+  const input = await readStdinJson();
+  const workspaceCwd = input.cwd || process.cwd();
+  const config = loadConfig(workspaceCwd);
   if (!config.enabled) {
     outputAndExit({});
   }
 
-  const input = await readStdinJson();
   const dryRun = process.argv.includes("--dry-run");
   const forcePercentArgIdx = process.argv.indexOf("--simulate-percent");
   const simulatedPercent =
@@ -364,7 +365,7 @@ async function main() {
     }
   }
 
-  const gitSnapshot = collectGitSnapshot(input.cwd || process.cwd());
+  const gitSnapshot = collectGitSnapshot(workspaceCwd);
   const fallbackHandoff = path.join(getAppDataDir(), "handoffs", "HANDOFF.md");
   const modelFlag =
     config.newSessionModel && config.newSessionModel !== "inherit"
@@ -372,15 +373,20 @@ async function main() {
       : "";
   const nextDepth = depth + 1;
 
+  const projectConstraintsBlock =
+    Array.isArray(config.projectConstraints) && config.projectConstraints.length > 0
+      ? `本项目固定红线（来自 .agent/handoff.config.json，务必原样纳入第 2 节）：\n${config.projectConstraints.map((c) => `- ${c}`).join("\n")}`
+      : "";
+
   const templateBlock = [
     "HANDOFF.md 精简格式（<=80行）：",
     "- 顶部元信息：Updated / Workspace / Branch & HEAD / From Conversation",
     "- `## 1. 当前总目标 (Goal)`",
-    "- `## 2. 不可变红线与已拍板决策 (Pinned Constraints — 严禁删改，跨代原样保留)`（若此前已承接过交接红线，必须原样保留，仅可追加新红线）",
+    "- `## 2. 不可变红线与已拍板决策 (Pinned Constraints — 严禁删改，跨代原样保留)`（仅写本任务/本项目红线；若此前已承接过交接红线，原样保留不删改）",
     "- `## 3. 已完成进度 (Done)`",
     "- `## 4. 未完成与当前卡点 (In Progress / Blockers)`",
     "- `## 5. 新会话第一件事 (Next Action)`（必须写成新会话可直接执行的具体动作，禁止写“确认用户是否需要…/等待用户选择”）",
-    "- `## 6. 必读关键文件 (Key Files)`",
+    "- `## 6. 按需参考文件 (Reference Files — 仅列未完成步骤实际会碰到的路径；新会话按需读取，禁止开局全量预读，已收尾文件勿列)`",
   ].join("\n");
 
   const severityNotice = hardHit
@@ -400,11 +406,14 @@ async function main() {
     `[Auto-Handoff] ${severityNotice}`,
     `（已为你预采集 Git 状态并内联模板，**无需再读 SKILL.md，也无需重复跑 git status/branch/log**）`,
     `预采集 Git 事实：\n${formatGitBlock(gitSnapshot)}`,
+    projectConstraintsBlock,
     `执行步骤：`,
     `1) 提纯并写入 HANDOFF.md（项目内写 <workspace>/.agent/HANDOFF.md；无工作区写 ${fallbackHandoff}）。`,
     templateBlock,
     spawnStep,
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   outputAndExit({
     decision: "continue",
