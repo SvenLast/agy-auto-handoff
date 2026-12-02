@@ -44,7 +44,9 @@ overloaded context:
   immediately executes Section 5 ("Next Action") without asking confirmation.
 - **`--mode ready`**: when the user's latest request is already 100% done — the
   new session loads the distilled context & pinned constraints with zero tool
-  calls and replies in 1–2 lines that it is ready for the next instruction.
+  calls, outputs a concise delivery summary of what the previous session
+  completed (changes, test/build results, artifacts, external follow-ups), and
+  ends with a 1-line ready prompt for the next instruction.
 
 ### Step 2: Write Compact `HANDOFF.md` (Target <= 80 lines)
 Overwrite the target `HANDOFF.md` with distilled state only—**never** dump raw
