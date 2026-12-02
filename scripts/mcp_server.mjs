@@ -711,7 +711,7 @@ async function handleToolCall(name, args = {}) {
         content: [{ type: "text", text: "Invalid statePath: must be an allowed HANDOFF markdown file." }],
       };
     }
-    const cliArgs = ["--state", path.resolve(args.statePath)];
+    const cliArgs = ["--immediate", "--state", path.resolve(args.statePath)];
     if (args.title && String(args.title).trim()) {
       cliArgs.push("--title", String(args.title).trim());
     }

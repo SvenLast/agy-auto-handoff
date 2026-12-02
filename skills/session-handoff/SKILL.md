@@ -109,13 +109,14 @@ HTTP 403), inform the user or rerun outside the sandbox; if it still cannot
 connect, tell the user the `HANDOFF.md` path is ready and they can open a new
 chat and simply say "接着干".
 
-### Step 4: Deliver Clickable Link
+### Step 4: Deliver Handoff Confirmation
 Reply concisely with:
 1. Confirmation that `HANDOFF.md` was saved (clickable `file://` link).
-2. A clickable link to the newly created conversation:
-   `[点击进入新会话：<title>](conversation://<new-conversation-id>)`
-3. Note that the new session has already been triggered to read `HANDOFF.md` and
-   continue automatically.
+2. If `spawn_handoff.mjs` returned `deferred: true`, inform the user that the
+   new session `[续] <title>` will be created immediately at the top of the
+   sidebar list as soon as this turn finishes (so it always sorts above the
+   original conversation). If `conversationId` was returned directly, include
+   the clickable link `[点击进入新会话：<title>](conversation://<new-conversation-id>)`.
 
 ## Mode B: Resume (Pick Up Saved State)
 

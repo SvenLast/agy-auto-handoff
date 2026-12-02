@@ -399,7 +399,7 @@ async function main() {
         `2) 根据当前任务状态选择模式并立即运行 spawn_handoff.mjs 自动创建同项目、同模型新会话：`,
         `   - 若仍有未完成任务：运行 node "${SPAWN_SCRIPT}" --state "<HANDOFF_PATH>" --title "[续] <简短任务标题>" --mode resume --depth ${nextDepth}${modelFlag}（新会话直接无缝续跑，绝不反问确认）；`,
         `   - 若当前任务已全部完成、仅等用户下达新指令：运行 node "${SPAWN_SCRIPT}" --state "<HANDOFF_PATH>" --title "[续] <简短任务标题>" --mode ready --depth ${nextDepth}${modelFlag}（新会话零工具调用载入上下文，一句就绪提示等你发新指令）。`,
-        `3) 在回复中提供新会话可点击链接 [点击进入新会话：<标题>](conversation://<id>)，并简短说明“${triggerSummary}，已自动存档并开启干净新会话”。`,
+        `3) 用 1-2 句话回复用户：“${triggerSummary}，已自动存档；本轮结束后将立即在左侧列表最上方自动创建干净新会话「[续] <标题>」，直接点击进入即可。”（若脚本返回了 conversationId 链接也一并附上）。`,
       ].join("\n");
 
   const reason = [

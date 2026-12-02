@@ -5,8 +5,10 @@
  * and instructs it to immediately continue execution without asking confirmation.
  */
 
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   ensureGitAgentExcludes,
   getAppDataDir,
@@ -18,7 +20,11 @@ import {
   sanitizeId,
 } from "./lib.mjs";
 
+const __filename = fileURLToPath(import.meta.url);
 const MAX_INLINE_CHARS = 12000;
+const DEFER_POLL_MS = 500;
+const DEFER_MAX_WAIT_MS = 15000;
+const DEFER_SETTLE_MS = 500;
 
 function loadDefaultModel(cwd) {
   const cfg = loadConfig(cwd);
@@ -42,6 +48,7 @@ function parseArgs(argv) {
     mode: "resume",
     depth: 0,
     tags: ["handoff"],
+    immediate: false,
     dryRun: false,
   };
   for (let i = 2; i < argv.length; i++) {
@@ -60,6 +67,8 @@ function parseArgs(argv) {
       if (Number.isFinite(n) && n >= 0) opts.depth = Math.floor(n);
     } else if (arg === "--tag" && argv[i + 1]) {
       opts.tags.push(argv[++i]);
+    } else if (arg === "--immediate") {
+      opts.immediate = true;
     } else if (arg === "--dry-run") {
       opts.dryRun = true;
     }
@@ -137,7 +146,86 @@ function markParentSpawned(parentConvId, childConvId) {
   }
 }
 
+async function callCreateConversation(lsAddress, csrfToken, payload) {
+  const url = `http://${lsAddress}/product.v1.ConversationService/CreateConversation`;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "Connect-Protocol-Version": "1",
+      "x-antigravity-csrf-token": csrfToken,
+    },
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text();
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}: ${text}`);
+  }
+  const data = JSON.parse(text);
+  return data.conversation || {};
+}
+
+async function waitForParentIdle(lsAddress, csrfToken, parentConvId) {
+  const deadline = Date.now() + DEFER_MAX_WAIT_MS;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(
+        `http://${lsAddress}/product.v1.ConversationService/GetConversation`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrfToken,
+          },
+          body: JSON.stringify({ conversationId: parentConvId }),
+          signal: AbortSignal.timeout(1500),
+        }
+      );
+      if (res.ok) {
+        const conv = await res.json();
+        if (conv?.state?.runState === "RUN_STATE_IDLE") {
+          break;
+        }
+      }
+    } catch {
+      // Retry until deadline.
+    }
+    await new Promise((r) => setTimeout(r, DEFER_POLL_MS));
+  }
+  await new Promise((r) => setTimeout(r, DEFER_SETTLE_MS));
+}
+
+async function runDeferredWorker(jobFile) {
+  try {
+    const job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
+    const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS;
+    const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN;
+    if (!lsAddress || !csrfToken) return;
+
+    if (job.parentConvId) {
+      await waitForParentIdle(lsAddress, csrfToken, job.parentConvId);
+    }
+    const conv = await callCreateConversation(lsAddress, csrfToken, job.payload);
+    if (job.parentConvId && conv.id) {
+      markParentSpawned(job.parentConvId, conv.id);
+    }
+  } finally {
+    try {
+      fs.unlinkSync(jobFile);
+    } catch {
+      // Ignore cleanup error.
+    }
+  }
+}
+
 async function main() {
+  const deferredIdx = process.argv.indexOf("--run-deferred");
+  if (deferredIdx >= 0 && process.argv[deferredIdx + 1]) {
+    await runDeferredWorker(process.argv[deferredIdx + 1]);
+    return;
+  }
+
   const opts = parseArgs(process.argv);
   const statePath = path.resolve(opts.state || defaultStatePath());
   if (!fs.existsSync(statePath)) {
@@ -234,30 +322,55 @@ async function main() {
     process.exit(2);
   }
 
-  const url = `http://${lsAddress}/product.v1.ConversationService/CreateConversation`;
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "Connect-Protocol-Version": "1",
-      "x-antigravity-csrf-token": csrfToken,
-    },
-    body: JSON.stringify(payload),
-  });
+  // Defer CreateConversation until the parent conversation reaches RUN_STATE_IDLE
+  // so the newly spawned conversation always has a newer updateTime and sorts
+  // ABOVE the original conversation in Antigravity's sidebar list.
+  if (parentConvId && !opts.immediate) {
+    const pendingDir = path.join(getAppDataDir(), "handoffs", ".pending");
+    fs.mkdirSync(pendingDir, { recursive: true });
+    const jobFile = path.join(
+      pendingDir,
+      `${sanitizeId(parentConvId) || "job"}-${Date.now()}.json`
+    );
+    fs.writeFileSync(
+      jobFile,
+      JSON.stringify({ parentConvId, payload }, null, 2),
+      "utf8"
+    );
+    spawn(process.execPath, [__filename, "--run-deferred", jobFile], {
+      detached: true,
+      stdio: "ignore",
+      env: process.env,
+      windowsHide: true,
+    }).unref();
 
-  const text = await res.text();
-  if (!res.ok) {
-    console.error(`HTTP ${res.status}: ${text}`);
-    process.exit(3);
+    const out = {
+      ok: true,
+      deferred: true,
+      mode: opts.mode,
+      title,
+      model: resolvedModel,
+      depth: opts.depth,
+      statePath,
+      snapshotPath: targetStatePath,
+    };
+    console.log(JSON.stringify(out, null, 2));
+    return;
   }
 
-  const data = JSON.parse(text);
-  const conv = data.conversation || {};
+  let conv;
+  try {
+    conv = await callCreateConversation(lsAddress, csrfToken, payload);
+  } catch (err) {
+    console.error(err?.message || String(err));
+    process.exit(3);
+  }
   if (parentConvId && conv.id) {
     markParentSpawned(parentConvId, conv.id);
   }
   const out = {
     ok: true,
+    deferred: false,
     mode: opts.mode,
     conversationId: conv.id || "",
     title: conv.annotations?.title || title,
