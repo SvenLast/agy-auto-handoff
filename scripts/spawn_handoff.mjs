@@ -38,6 +38,7 @@ function parseArgs(argv) {
     state: "",
     title: "",
     model: loadDefaultModel(),
+    mode: "resume",
     depth: 0,
     tags: ["handoff"],
     dryRun: false,
@@ -50,6 +51,9 @@ function parseArgs(argv) {
       opts.title = argv[++i];
     } else if (arg === "--model" && argv[i + 1]) {
       opts.model = argv[++i];
+    } else if (arg === "--mode" && argv[i + 1]) {
+      const m = argv[++i].toLowerCase();
+      opts.mode = m === "ready" ? "ready" : "resume";
     } else if (arg === "--depth" && argv[i + 1]) {
       const n = Number(argv[++i]);
       if (Number.isFinite(n) && n >= 0) opts.depth = Math.floor(n);
@@ -174,18 +178,29 @@ async function main() {
   const targetStatePath = prepareSnapshotPath(statePath, parentConvId, opts.dryRun);
 
   const title = opts.title || "[续] 接棒继续开发";
-  const promptText = [
-    `这是用户已授权的自动交接续跑任务（来源会话 ID: ${parentConvId || "unknown"}，快照备份：${targetStatePath}）。`,
-    truncated
-      ? `下方为交接状态节选（如需完整内容可补读 ${targetStatePath}）；**无需读取 session-handoff/SKILL.md**。`
-      : `完整交接状态已直接附在下方，**无需再读取 HANDOFF.md 或 session-handoff/SKILL.md**，第一轮请直接进入执行。`,
-    `执行纪律：用 1-2 行简述当前目标，然后立刻直接执行「5. 新会话第一件事 (Next Action)」及其后续步骤，一直做到该任务完成；严格遵守「2. 不可变红线与已拍板决策」。`,
-    `严禁向用户反问“是否继续/请确认下一步/选哪个方案”；有多个可行方向时自行选最合理的一个并执行。仅当遇到不可逆或越权操作（push、删除数据、生产部署等红线未授权的动作）时才暂停询问。`,
-    "",
-    "---",
-    inlineState,
-    "---",
-  ].join("\n");
+  const promptText =
+    opts.mode === "ready"
+      ? [
+          `这是从上一个会话交接过来的干净新会话（来源会话 ID: ${parentConvId || "unknown"}，快照备份：${targetStatePath}）。`,
+          `上一阶段任务已全部完成，完整背景、进度与「2. 不可变红线」已直接附在下方。`,
+          `**不要调用任何工具，不要再读文件或 SKILL.md，不要列选项反问确认**；仅用 1-2 句话极简说明“已承接《任务简述》上下文与红线，请直接下达下一步指令”即可等待用户输入。`,
+          "",
+          "---",
+          inlineState,
+          "---",
+        ].join("\n")
+      : [
+          `这是用户已授权的自动交接续跑任务（来源会话 ID: ${parentConvId || "unknown"}，快照备份：${targetStatePath}）。`,
+          truncated
+            ? `下方为交接状态节选（如需完整内容可补读 ${targetStatePath}）；**无需读取 session-handoff/SKILL.md**。`
+            : `完整交接状态已直接附在下方，**无需再读取 HANDOFF.md 或 session-handoff/SKILL.md**，第一轮请直接进入执行。`,
+          `执行纪律：用 1-2 行简述当前目标，然后立刻直接执行「5. 新会话第一件事 (Next Action)」及其后续步骤，一直做到该任务完成；严格遵守「2. 不可变红线与已拍板决策」。`,
+          `严禁向用户反问“是否继续/请确认下一步/选哪个方案”；有多个可行方向时自行选最合理的一个并执行。仅当遇到不可逆或越权操作（push、删除数据、生产部署等红线未授权的动作）时才暂停询问。`,
+          "",
+          "---",
+          inlineState,
+          "---",
+        ].join("\n");
 
   const tags = [...new Set(opts.tags)];
   if (opts.depth > 0) {
@@ -207,6 +222,7 @@ async function main() {
       JSON.stringify(
         {
           dryRun: true,
+          mode: opts.mode,
           statePath,
           snapshotPath: targetStatePath,
           depth: opts.depth,
@@ -251,6 +267,7 @@ async function main() {
   }
   const out = {
     ok: true,
+    mode: opts.mode,
     conversationId: conv.id || "",
     title: conv.annotations?.title || title,
     model: resolvedModel,

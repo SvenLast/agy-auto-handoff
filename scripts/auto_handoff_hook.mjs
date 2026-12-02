@@ -388,15 +388,19 @@ async function main() {
     : `【软阈值触发】${triggerSummary}（来源：${usage.source}）。若当前任务只剩 1~2 步即可彻底收尾，可先收尾再静默存档；若剩余工作较多，请立即执行交接。`;
 
   const spawnStep = depthCapReached
-    ? `3) 已达连续自动交接深度上限（${depth}/${maxDepth} 代），为防失控**不要**运行 spawn_handoff.mjs，直接向用户说明已存档 HANDOFF.md 并请人工检视后说「交接」或「接着干」继续（手动交接会重置计数）。`
-    : `3) 运行 node "${SPAWN_SCRIPT}" --state "<HANDOFF_PATH>" --title "[续] <简短任务标题>" --depth ${nextDepth}${modelFlag} 自动创建同项目同模型新会话并启动接棒；\n4) 在回复中提供新会话可点击链接，并简短说明“${triggerSummary}，已自动存档并开启下一会话”。`;
+    ? `2) 已达连续自动交接深度上限（${depth}/${maxDepth} 代），为防失控**不要**运行 spawn_handoff.mjs，直接向用户说明已存档 HANDOFF.md 并请人工检视后说「交接」或「接着干」继续（手动交接会重置计数）。`
+    : [
+        `2) 根据当前任务状态选择模式并立即运行 spawn_handoff.mjs 自动创建同项目、同模型新会话：`,
+        `   - 若仍有未完成任务：运行 node "${SPAWN_SCRIPT}" --state "<HANDOFF_PATH>" --title "[续] <简短任务标题>" --mode resume --depth ${nextDepth}${modelFlag}（新会话直接无缝续跑，绝不反问确认）；`,
+        `   - 若当前任务已全部完成、仅等用户下达新指令：运行 node "${SPAWN_SCRIPT}" --state "<HANDOFF_PATH>" --title "[续] <简短任务标题>" --mode ready --depth ${nextDepth}${modelFlag}（新会话零工具调用载入上下文，一句就绪提示等你发新指令）。`,
+        `3) 在回复中提供新会话可点击链接 [点击进入新会话：<标题>](conversation://<id>)，并简短说明“${triggerSummary}，已自动存档并开启干净新会话”。`,
+      ].join("\n");
 
   const reason = [
     `[Auto-Handoff] ${severityNotice}`,
     `（已为你预采集 Git 状态并内联模板，**无需再读 SKILL.md，也无需重复跑 git status/branch/log**）`,
     `预采集 Git 事实：\n${formatGitBlock(gitSnapshot)}`,
     `执行步骤：`,
-    `0) 先判断：用户最近的指令是否已全部完成、当前只是在等用户下达新指令？若是，则只写 HANDOFF.md 静默存档（第 5 节写“待用户下达新指令”），**不要**运行 spawn_handoff.mjs、不要开新会话，一句话回复已存档即可；若仍有未完成任务，继续步骤 1。`,
     `1) 提纯并写入 HANDOFF.md（项目内写 <workspace>/.agent/HANDOFF.md；无工作区写 ${fallbackHandoff}）。`,
     templateBlock,
     spawnStep,

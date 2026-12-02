@@ -157,31 +157,12 @@ export function getLatestTranscriptModel(transcriptPath) {
 export function isLastTurnWaitingForUser(transcriptPath) {
   const entry = findLatestTranscriptEntry(
     transcriptPath,
-    (e) =>
-      e?.type === "PLANNER_RESPONSE" &&
-      (typeof e.content === "string" || Array.isArray(e.tool_calls))
+    (e) => e?.type === "PLANNER_RESPONSE" && Array.isArray(e.tool_calls)
   );
-  if (!entry) return false;
-
-  if (Array.isArray(entry.tool_calls)) {
-    const asked = entry.tool_calls.some(
-      (tc) => tc?.name === "ask_question" || tc?.name === "request_user_input"
-    );
-    if (asked) return true;
-  }
-
-  const content = String(entry.content || "").trim();
-  if (!content) return false;
-  const lines = content
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-  const lastLine = lines[lines.length - 1] || "";
-  if (/[?？]$/.test(lastLine)) return true;
-  if (/(请确认|告诉我即可|需要.*的话告诉我|你想.*哪|请回复)/.test(lastLine)) {
-    return true;
-  }
-  return false;
+  if (!entry || !Array.isArray(entry.tool_calls)) return false;
+  return entry.tool_calls.some(
+    (tc) => tc?.name === "ask_question" || tc?.name === "request_user_input"
+  );
 }
 
 /**

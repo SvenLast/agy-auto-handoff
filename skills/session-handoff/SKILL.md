@@ -37,12 +37,14 @@ Steps 1–2 and skip Step 3.)
   `git status --short`, `git log -n 3 --oneline`) so the handoff reflects actual
   disk/repo state rather than memory.
 
-### Step 1.5: Decide Whether to Spawn
-If the user's latest request is fully done and the session is just waiting for a
-new instruction, only save `HANDOFF.md` (Next Action: "待用户下达新指令") and
-**skip Step 3** — never spawn a new conversation that can only ask the user what
-to do. Spawn only when unfinished work remains (or the user explicitly said
-"交接").
+### Step 1.5: Choose Spawn Mode (`resume` vs `ready`)
+Always spawn a fresh clean conversation so the user does not stay in an
+overloaded context:
+- **`--mode resume`** (default): when unfinished work remains — the new session
+  immediately executes Section 5 ("Next Action") without asking confirmation.
+- **`--mode ready`**: when the user's latest request is already 100% done — the
+  new session loads the distilled context & pinned constraints with zero tool
+  calls and replies in 1–2 lines that it is ready for the next instruction.
 
 ### Step 2: Write Compact `HANDOFF.md` (Target <= 80 lines)
 Overwrite the target `HANDOFF.md` with distilled state only—**never** dump raw
