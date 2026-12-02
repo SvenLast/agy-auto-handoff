@@ -5,10 +5,8 @@
  * and instructs it to immediately continue execution without asking confirmation.
  */
 
-import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import {
   ensureGitAgentExcludes,
   getAppDataDir,
@@ -20,11 +18,7 @@ import {
   sanitizeId,
 } from "./lib.mjs";
 
-const __filename = fileURLToPath(import.meta.url);
 const MAX_INLINE_CHARS = 12000;
-const DEFER_POLL_MS = 500;
-const DEFER_MAX_WAIT_MS = 15000;
-const DEFER_SETTLE_MS = 500;
 
 function loadDefaultModel(cwd) {
   const cfg = loadConfig(cwd);
@@ -165,67 +159,7 @@ async function callCreateConversation(lsAddress, csrfToken, payload) {
   return data.conversation || {};
 }
 
-async function waitForParentIdle(lsAddress, csrfToken, parentConvId) {
-  const deadline = Date.now() + DEFER_MAX_WAIT_MS;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(
-        `http://${lsAddress}/product.v1.ConversationService/GetConversation`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Connect-Protocol-Version": "1",
-            "x-antigravity-csrf-token": csrfToken,
-          },
-          body: JSON.stringify({ conversationId: parentConvId }),
-          signal: AbortSignal.timeout(1500),
-        }
-      );
-      if (res.ok) {
-        const conv = await res.json();
-        if (conv?.state?.runState === "RUN_STATE_IDLE") {
-          break;
-        }
-      }
-    } catch {
-      // Retry until deadline.
-    }
-    await new Promise((r) => setTimeout(r, DEFER_POLL_MS));
-  }
-  await new Promise((r) => setTimeout(r, DEFER_SETTLE_MS));
-}
-
-async function runDeferredWorker(jobFile) {
-  try {
-    const job = JSON.parse(fs.readFileSync(jobFile, "utf8"));
-    const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS;
-    const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN;
-    if (!lsAddress || !csrfToken) return;
-
-    if (job.parentConvId) {
-      await waitForParentIdle(lsAddress, csrfToken, job.parentConvId);
-    }
-    const conv = await callCreateConversation(lsAddress, csrfToken, job.payload);
-    if (job.parentConvId && conv.id) {
-      markParentSpawned(job.parentConvId, conv.id);
-    }
-  } finally {
-    try {
-      fs.unlinkSync(jobFile);
-    } catch {
-      // Ignore cleanup error.
-    }
-  }
-}
-
 async function main() {
-  const deferredIdx = process.argv.indexOf("--run-deferred");
-  if (deferredIdx >= 0 && process.argv[deferredIdx + 1]) {
-    await runDeferredWorker(process.argv[deferredIdx + 1]);
-    return;
-  }
-
   const opts = parseArgs(process.argv);
   const statePath = path.resolve(opts.state || defaultStatePath());
   if (!fs.existsSync(statePath)) {
@@ -322,27 +256,29 @@ async function main() {
     process.exit(2);
   }
 
-  // Defer CreateConversation until the parent conversation reaches RUN_STATE_IDLE
-  // so the newly spawned conversation always has a newer updateTime and sorts
-  // ABOVE the original conversation in Antigravity's sidebar list.
+  // Queue CreateConversation into `.pending/<parentConvId>.json` so the Stop
+  // hook (`auto_handoff_hook.mjs`) flushes it synchronously right after the
+  // parent conversation finishes its final reply. This avoids detached child
+  // processes being killed by Windows Job Objects while guaranteeing the new
+  // conversation always sorts ABOVE the parent in Antigravity's sidebar.
   if (parentConvId && !opts.immediate) {
+    const safeParent = sanitizeId(parentConvId);
     const pendingDir = path.join(getAppDataDir(), "handoffs", ".pending");
     fs.mkdirSync(pendingDir, { recursive: true });
-    const jobFile = path.join(
-      pendingDir,
-      `${sanitizeId(parentConvId) || "job"}-${Date.now()}.json`
-    );
+    const jobFile = path.join(pendingDir, `${safeParent}.json`);
     fs.writeFileSync(
       jobFile,
-      JSON.stringify({ parentConvId, payload }, null, 2),
+      JSON.stringify(
+        {
+          parentConvId,
+          createdAt: new Date().toISOString(),
+          payload,
+        },
+        null,
+        2
+      ),
       "utf8"
     );
-    spawn(process.execPath, [__filename, "--run-deferred", jobFile], {
-      detached: true,
-      stdio: "ignore",
-      env: process.env,
-      windowsHide: true,
-    }).unref();
 
     const out = {
       ok: true,

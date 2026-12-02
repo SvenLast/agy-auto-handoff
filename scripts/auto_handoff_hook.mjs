@@ -21,6 +21,7 @@ import {
   isLastTurnWaitingForUser,
   loadConfig,
   pruneOldFiles,
+  sanitizeId,
 } from "./lib.mjs";
 
 const SPAWN_SCRIPT = path.join(PLUGIN_ROOT, "scripts", "spawn_handoff.mjs");
@@ -190,15 +191,117 @@ function outputAndExit(obj) {
   process.exit(0);
 }
 
+function getPendingJobPath(conversationId) {
+  const safeId = sanitizeId(conversationId);
+  if (!safeId) return null;
+  return path.join(getAppDataDir(), "handoffs", ".pending", `${safeId}.json`);
+}
+
+function markParentSpawned(parentConvId, childConvId) {
+  const markerPath = getMarkerPath(parentConvId);
+  if (!markerPath) return;
+  try {
+    let existing = {};
+    if (fs.existsSync(markerPath)) {
+      existing = JSON.parse(fs.readFileSync(markerPath, "utf8"));
+    }
+    fs.mkdirSync(path.dirname(markerPath), { recursive: true });
+    fs.writeFileSync(
+      markerPath,
+      JSON.stringify(
+        {
+          ...existing,
+          conversationId: parentConvId,
+          spawned: true,
+          childConversationId: childConvId,
+          spawnedAt: new Date().toISOString(),
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+  } catch {
+    // Non-fatal.
+  }
+}
+
+/**
+ * Synchronously flushes a pending handoff queued by `spawn_handoff.mjs` right
+ * after the parent conversation finishes its final reply. Runs synchronously
+ * inside the Stop hook (never killed by Job Objects) and waits 1s so the new
+ * conversation's timestamp is strictly newer than the parent's final reply.
+ */
+async function flushPendingSpawn(conversationId) {
+  const jobPath = getPendingJobPath(conversationId);
+  if (!jobPath || !fs.existsSync(jobPath)) return false;
+
+  let job;
+  try {
+    job = JSON.parse(fs.readFileSync(jobPath, "utf8"));
+  } catch {
+    try { fs.unlinkSync(jobPath); } catch {}
+    return true;
+  }
+  try {
+    fs.unlinkSync(jobPath);
+  } catch {
+    // Best-effort remove before spawning to avoid double-spawn.
+  }
+
+  const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  if (!lsAddress || !csrfToken || !job?.payload) return true;
+
+  // Brief settle delay so parent's final reply updateTime is strictly earlier.
+  await new Promise((r) => setTimeout(r, 1000));
+
+  try {
+    const res = await fetch(
+      `http://${lsAddress}/product.v1.ConversationService/CreateConversation`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Connect-Protocol-Version": "1",
+          "x-antigravity-csrf-token": csrfToken,
+        },
+        body: JSON.stringify(job.payload),
+        signal: AbortSignal.timeout(6000),
+      }
+    );
+    if (res.ok) {
+      const data = await res.json();
+      const childId = data?.conversation?.id || "";
+      if (childId) {
+        markParentSpawned(conversationId, childId);
+      }
+    }
+  } catch {
+    // Non-fatal: never block Stop hook exit.
+  }
+  return true;
+}
+
 async function main() {
   const input = await readStdinJson();
+  const dryRun = process.argv.includes("--dry-run");
+  const conversationId = input.conversationId || "";
+
+  // Step 0: Always flush any queued handoff spawn for this conversation first
+  // (works for both automatic continuation turns and manual "交接" turns).
+  if (!dryRun && conversationId) {
+    const flushed = await flushPendingSpawn(conversationId);
+    if (flushed) {
+      outputAndExit({});
+    }
+  }
+
   const workspaceCwd = input.cwd || process.cwd();
   const config = loadConfig(workspaceCwd);
   if (!config.enabled) {
     outputAndExit({});
   }
-
-  const dryRun = process.argv.includes("--dry-run");
   const forcePercentArgIdx = process.argv.indexOf("--simulate-percent");
   const simulatedPercent =
     forcePercentArgIdx >= 0 && process.argv[forcePercentArgIdx + 1]
@@ -223,7 +326,6 @@ async function main() {
     outputAndExit({});
   }
 
-  const conversationId = input.conversationId || "";
   const markerPath = getMarkerPath(conversationId);
   const existingMarker = dryRun ? null : readMarker(markerPath);
 
