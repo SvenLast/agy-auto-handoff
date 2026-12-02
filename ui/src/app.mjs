@@ -439,23 +439,30 @@ $("btnSaveConfig").addEventListener("click", async () => {
 });
 
 (async () => {
-  await app.connect();
-  const ctx = app.getHostContext();
-  if (ctx?.theme) applyDocumentTheme(ctx.theme);
-  if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
+  try {
+    await app.connect();
+    const ctx = app.getHostContext();
+    if (ctx?.theme) applyDocumentTheme(ctx.theme);
+    if (ctx?.styles?.variables) applyHostStyleVariables(ctx.styles.variables);
 
-  const caps = app.getHostCapabilities();
-  if (!caps?.message) {
-    $("convActionsCard").classList.add("hidden");
-  }
-
-  // Fallback load if launched directly before tool result arrives.
-  if (!state) {
-    try {
-      const res = await app.callServerTool({ name: "handoff_get_state", arguments: {} });
-      if (res.structuredContent) renderAll(res.structuredContent);
-    } catch {
-      // Wait for ontoolresult.
+    const caps = app.getHostCapabilities();
+    if (!caps?.message) {
+      $("convActionsCard").classList.add("hidden");
     }
+
+    // Fallback load if launched directly before tool result arrives.
+    if (!state) {
+      try {
+        const res = await app.callServerTool({ name: "handoff_get_state", arguments: {} });
+        if (res.structuredContent) renderAll(res.structuredContent);
+      } catch {
+        // Wait for ontoolresult.
+      }
+    }
+  } catch (err) {
+    const pill = $("statusPill");
+    pill.textContent = "连接宿主失败";
+    pill.className = "pill err";
+    toast("MCP App 初始化失败：" + (err?.message || err));
   }
 })();
