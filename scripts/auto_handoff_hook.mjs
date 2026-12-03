@@ -542,7 +542,7 @@ async function main() {
     `（已为你预采集 Git 状态并内联模板，**无需再读 SKILL.md，也无需重复跑 git status/branch/log**）`,
     `预采集 Git 事实：\n${formatGitBlock(gitSnapshot)}`,
     projectConstraintsBlock,
-    `执行步骤：`,
+    `执行步骤（若当前处于 Orchestrator 只读 Plan Mode，请直接调用 exit_plan_mode 将步骤 1~2 移交执行模型完成）：`,
     `1) 提纯并写入 HANDOFF.md（项目内写 <workspace>/.agent/HANDOFF.md；无工作区写 ${fallbackHandoff}）。`,
     templateBlock,
     spawnStep,

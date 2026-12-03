@@ -28,6 +28,7 @@ export const DEFAULT_CONFIG = {
   newSessionModel: "inherit",
   defaultMaxTokens: 200000,
   modelMaxTokens: {
+    "gemini-pro-orchestrator": 1000000,
     "gemini-4": 1000000,
     "gemini-3": 1000000,
     "gemini-2.5": 1000000,
@@ -336,31 +337,98 @@ export function isSubagentTranscript(transcriptPath) {
   }
 }
 
+function mapOrchestratorModelId(plannerModel) {
+  const lower = String(plannerModel || "").toLowerCase();
+  if (lower.includes("neon")) return "gemini-pro-orchestrator-neon";
+  if (lower.includes("argon")) return "gemini-pro-orchestrator-argon";
+  return "gemini-pro-orchestrator";
+}
+
 /**
- * Resolves the user's primary model from transcript.jsonl.
- * In Plan-Execute dual-model sessions, prefers the planning turn's model
- * (first PLANNER_RESPONSE after the latest USER_INPUT) over the cheaper
- * execution model that ran after `exit_plan_mode`.
+ * Resolves the user's primary model (including Orchestrator mode) from transcript.jsonl.
+ * - Detects Orchestrator sessions (exit_plan_mode / enter_plan_mode / "Plan mode is off"
+ *   / "[plan review]" after any explicit non-Orchestrator model switch) and maps them
+ *   back to the exact CreateConversation Orchestrator ID (`gemini-pro-orchestrator-neon`,
+ *   `gemini-pro-orchestrator-argon`, or `gemini-pro-orchestrator`).
+ * - Otherwise prefers the latest turn's opening PLANNER_RESPONSE model over any
+ *   cheaper execution model.
  */
 export function getLatestTranscriptModel(transcriptPath) {
-  const entries = readTailTranscriptEntries(transcriptPath, 262144);
+  const entries = readTailTranscriptEntries(transcriptPath, 524288);
   if (entries.length > 0) {
     let lastUserIdx = -1;
-    for (let i = entries.length - 1; i >= 0; i--) {
-      if (entries[i]?.type === "USER_INPUT") {
+    let lastSwitchIdx = -1;
+    let lastSwitchTo = "";
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      if (e?.type === "USER_INPUT") {
         lastUserIdx = i;
-        break;
+        if (typeof e.content === "string") {
+          const m = /changed setting `Model Selection` from .*? to ([^\r\n.]+)/i.exec(e.content);
+          if (m && m[1]) {
+            lastSwitchIdx = i;
+            lastSwitchTo = m[1].trim();
+          }
+        }
       }
     }
+
+    // Identify the latest turn's primary/planner model.
+    let primaryModel = "";
     if (lastUserIdx >= 0) {
       for (let i = lastUserIdx + 1; i < entries.length; i++) {
         const e = entries[i];
         if (e?.type === "PLANNER_RESPONSE" && typeof e.model === "string" && e.model.trim()) {
-          return e.model.trim();
+          primaryModel = e.model.trim();
+          break;
         }
       }
     }
+    if (!primaryModel) {
+      for (let i = entries.length - 1; i >= 0; i--) {
+        const e = entries[i];
+        if (typeof e?.model === "string" && e.model.trim()) {
+          primaryModel = e.model.trim();
+          break;
+        }
+      }
+    }
+
+    // Check if the user explicitly switched to Orchestrator, or if Orchestrator
+    // protocol activity occurred after the latest model setting change.
+    const explicitOrch = lastSwitchTo && /orchestrator/i.test(lastSwitchTo);
+    const explicitNonOrch = Boolean(lastSwitchTo) && !explicitOrch;
+    let sawOrchProtocolAfterSwitch = false;
+    let plannerModelInOrch = "";
+
+    for (let i = Math.max(0, lastSwitchIdx); i < entries.length; i++) {
+      const e = entries[i];
+      const hasPlanTool =
+        Array.isArray(e?.tool_calls) &&
+        e.tool_calls.some(
+          (tc) => tc?.name === "exit_plan_mode" || tc?.name === "enter_plan_mode"
+        );
+      const hasPlanSys =
+        e?.type === "SYSTEM_MESSAGE" &&
+        typeof e.content === "string" &&
+        (e.content.includes("Plan mode is off:") || e.content.includes("[plan review]"));
+      if (hasPlanTool || hasPlanSys) {
+        sawOrchProtocolAfterSwitch = true;
+        if (hasPlanTool && typeof e.model === "string" && e.model.trim()) {
+          plannerModelInOrch = e.model.trim();
+        }
+      }
+    }
+
+    if (explicitOrch || (sawOrchProtocolAfterSwitch && !explicitNonOrch)) {
+      return mapOrchestratorModelId(
+        plannerModelInOrch || (explicitOrch ? lastSwitchTo : primaryModel)
+      );
+    }
+
+    if (primaryModel) return primaryModel;
   }
+
   const entry = findLatestTranscriptEntry(
     transcriptPath,
     (e) => typeof e?.model === "string" && e.model.trim().length > 0

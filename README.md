@@ -74,6 +74,7 @@
   "newSessionModel": "inherit",
   "defaultMaxTokens": 200000,
   "modelMaxTokens": {
+    "gemini-pro-orchestrator": 1000000,
     "gemini-4": 1000000,
     "gemini-3": 1000000,
     "gemini-2.5": 1000000,
