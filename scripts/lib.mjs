@@ -397,7 +397,6 @@ export function getLatestTranscriptModel(transcriptPath) {
     // Check if the user explicitly switched to Orchestrator, or if Orchestrator
     // protocol activity occurred after the latest model setting change.
     const explicitOrch = lastSwitchTo && /orchestrator/i.test(lastSwitchTo);
-    const explicitNonOrch = Boolean(lastSwitchTo) && !explicitOrch;
     let sawOrchProtocolAfterSwitch = false;
     let plannerModelInOrch = "";
 
@@ -420,7 +419,7 @@ export function getLatestTranscriptModel(transcriptPath) {
       }
     }
 
-    if (explicitOrch || (sawOrchProtocolAfterSwitch && !explicitNonOrch)) {
+    if (explicitOrch || sawOrchProtocolAfterSwitch) {
       return mapOrchestratorModelId(
         plannerModelInOrch || (explicitOrch ? lastSwitchTo : primaryModel)
       );
