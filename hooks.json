@@ -1,6 +1,13 @@
 {
   "session-auto-handoff": {
     "enabled": true,
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./scripts/stale_handoff_hook.mjs",
+        "timeout": 10
+      }
+    ],
     "Stop": [
       {
         "type": "command",

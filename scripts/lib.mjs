@@ -25,6 +25,9 @@ export const DEFAULT_CONFIG = {
   retriggerStepPercent: 15,
   retriggerStepTokens: 80000,
   maxAutoHandoffDepth: 3,
+  staleHandoffEnabled: true,
+  staleIdleMinutes: 10,
+  staleHandoffTokens: 100000,
   newSessionModel: "inherit",
   defaultMaxTokens: 200000,
   modelMaxTokens: {
@@ -107,6 +110,9 @@ export function loadConfig(cwd = "") {
     "retriggerStepPercent",
     "retriggerStepTokens",
     "maxAutoHandoffDepth",
+    "staleHandoffEnabled",
+    "staleIdleMinutes",
+    "staleHandoffTokens",
     "newSessionModel",
     "defaultMaxTokens",
   ]) {
