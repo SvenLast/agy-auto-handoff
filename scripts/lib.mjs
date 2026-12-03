@@ -14,6 +14,7 @@ const __dirname = path.dirname(__filename);
 export const PLUGIN_ROOT = process.env.PLUGIN_ROOT || path.resolve(__dirname, "..");
 export const CONFIG_PATH = path.join(PLUGIN_ROOT, "config.json");
 export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+export const TEN_MINUTES_MS = 10 * 60 * 1000;
 
 export const DEFAULT_CONFIG = {
   enabled: true,
@@ -148,6 +149,55 @@ export function getMarkerPath(conversationId) {
   return path.join(getAppDataDir(), "handoffs", ".triggered", `${safeId}.json`);
 }
 
+export function getLineagePath() {
+  return path.join(getAppDataDir(), "handoffs", ".lineage.json");
+}
+
+/**
+ * Local zero-HTTP lineage depth store so Stop hooks enforce `maxAutoHandoffDepth`
+ * reliably even without `ANTIGRAVITY_LS_ADDRESS` / `ANTIGRAVITY_CSRF_TOKEN`.
+ */
+export function recordLineageEdge(parentId, childId, depth) {
+  const safeChild = sanitizeId(childId);
+  if (!safeChild) return;
+  const p = getLineagePath();
+  try {
+    let map = {};
+    if (fs.existsSync(p)) {
+      map = JSON.parse(fs.readFileSync(p, "utf8")) || {};
+    }
+    const cutoff = Date.now() - SEVEN_DAYS_MS;
+    for (const [k, v] of Object.entries(map)) {
+      if (v && Number(v.createdMs) > 0 && Number(v.createdMs) < cutoff) {
+        delete map[k];
+      }
+    }
+    map[safeChild] = {
+      parentId: sanitizeId(parentId) || "",
+      depth: Math.max(0, Math.floor(Number(depth) || 0)),
+      createdMs: Date.now(),
+    };
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, JSON.stringify(map, null, 2), "utf8");
+  } catch {
+    // Best-effort lineage persistence.
+  }
+}
+
+export function getLocalHandoffDepth(conversationId) {
+  const safeId = sanitizeId(conversationId);
+  if (!safeId) return 0;
+  const p = getLineagePath();
+  try {
+    if (!fs.existsSync(p)) return 0;
+    const map = JSON.parse(fs.readFileSync(p, "utf8"));
+    const rec = map?.[safeId];
+    return Number.isFinite(Number(rec?.depth)) ? Number(rec.depth) : 0;
+  } catch {
+    return 0;
+  }
+}
+
 export function getTranscriptPath(conversationId) {
   const safeId = sanitizeId(conversationId);
   if (!safeId) return null;
@@ -159,6 +209,43 @@ export function getTranscriptPath(conversationId) {
     "logs",
     "transcript.jsonl"
   );
+}
+
+/**
+ * Tail-reads parsed JSONL entries from the last `maxBytes` of `filePath`
+ * in chronological order (oldest -> newest within the tail window).
+ */
+export function readTailTranscriptEntries(filePath, maxBytes = 262144) {
+  if (!filePath || !fs.existsSync(filePath)) return [];
+  let fd;
+  try {
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile() || stat.size === 0) return [];
+    const win = Math.min(maxBytes, stat.size);
+    const startPos = stat.size - win;
+    fd = fs.openSync(filePath, "r");
+    const buf = Buffer.allocUnsafe(win);
+    const bytesRead = fs.readSync(fd, buf, 0, win, startPos);
+    const lines = buf.subarray(0, bytesRead).toString("utf8").split(/\r?\n/);
+    const firstIdx = startPos > 0 ? 1 : 0;
+    const entries = [];
+    for (let i = firstIdx; i < lines.length; i++) {
+      const line = lines[i].trim();
+      if (!line) continue;
+      try {
+        entries.push(JSON.parse(line));
+      } catch {
+        // Skip partial/malformed line.
+      }
+    }
+    return entries;
+  } catch {
+    return [];
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
 }
 
 /**
@@ -186,7 +273,6 @@ export function findLatestTranscriptEntry(filePath, predicate) {
       const bytesRead = fs.readSync(fd, buf, 0, win, startPos);
       const text = buf.subarray(0, bytesRead).toString("utf8");
       const lines = text.split(/\r?\n/);
-      // If we started mid-file, drop the first line as it may be truncated.
       const firstIdx = startPos > 0 ? 1 : 0;
 
       for (let i = lines.length - 1; i >= firstIdx; i--) {
@@ -207,17 +293,74 @@ export function findLatestTranscriptEntry(filePath, predicate) {
     return null;
   } finally {
     if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close error.
-      }
+      try { fs.closeSync(fd); } catch {}
     }
   }
   return null;
 }
 
+/**
+ * Detects subagent conversations purely from the first 4KB of transcript.jsonl
+ * (0.2ms, zero HTTP): interactive conversations always open with USER_INPUT,
+ * whereas Antigravity subagents start with SYSTEM_SDK/SYSTEM messages only.
+ */
+export function isSubagentTranscript(transcriptPath) {
+  if (!transcriptPath || !fs.existsSync(transcriptPath)) return false;
+  let fd;
+  try {
+    const stat = fs.statSync(transcriptPath);
+    if (!stat.isFile() || stat.size === 0) return false;
+    const win = Math.min(4096, stat.size);
+    fd = fs.openSync(transcriptPath, "r");
+    const buf = Buffer.allocUnsafe(win);
+    const n = fs.readSync(fd, buf, 0, win, 0);
+    const head = buf.subarray(0, n).toString("utf8");
+    const firstLine = head.split(/\r?\n/)[0]?.trim();
+    if (!firstLine) return false;
+    try {
+      const firstEntry = JSON.parse(firstLine);
+      if (firstEntry?.type === "USER_INPUT") return false;
+      if (firstEntry?.type === "SYSTEM_MESSAGE" && !head.includes('"type":"USER_INPUT"')) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+/**
+ * Resolves the user's primary model from transcript.jsonl.
+ * In Plan-Execute dual-model sessions, prefers the planning turn's model
+ * (first PLANNER_RESPONSE after the latest USER_INPUT) over the cheaper
+ * execution model that ran after `exit_plan_mode`.
+ */
 export function getLatestTranscriptModel(transcriptPath) {
+  const entries = readTailTranscriptEntries(transcriptPath, 262144);
+  if (entries.length > 0) {
+    let lastUserIdx = -1;
+    for (let i = entries.length - 1; i >= 0; i--) {
+      if (entries[i]?.type === "USER_INPUT") {
+        lastUserIdx = i;
+        break;
+      }
+    }
+    if (lastUserIdx >= 0) {
+      for (let i = lastUserIdx + 1; i < entries.length; i++) {
+        const e = entries[i];
+        if (e?.type === "PLANNER_RESPONSE" && typeof e.model === "string" && e.model.trim()) {
+          return e.model.trim();
+        }
+      }
+    }
+  }
   const entry = findLatestTranscriptEntry(
     transcriptPath,
     (e) => typeof e?.model === "string" && e.model.trim().length > 0
@@ -226,9 +369,56 @@ export function getLatestTranscriptModel(transcriptPath) {
 }
 
 /**
- * Inspects the latest assistant response in transcript.jsonl to detect if the
- * agent just stopped explicitly waiting for user input (high-precision filter).
+ * Losslessly extracts the parent conversation's last substantive assistant
+ * response right BEFORE the handoff trigger (skipping the Stop-hook continuation
+ * turn or manual "交接" meta-turn itself).
  */
+export function extractLastSubstantiveOutput(transcriptPath) {
+  const entries = readTailTranscriptEntries(transcriptPath, 524288);
+  if (entries.length === 0) return "";
+
+  const isAutoHandoffTrigger = (e) =>
+    e?.type === "SYSTEM_MESSAGE" &&
+    typeof e.content === "string" &&
+    (e.content.includes("[Auto-Handoff]") ||
+      e.content.includes("[Auto-Handoff 已自动触发]"));
+
+  const isManualHandoffTrigger = (e) => {
+    if (e?.type !== "USER_INPUT" || typeof e.content !== "string") return false;
+    const m = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/.exec(e.content);
+    const req = (m ? m[1] : e.content).trim();
+    return /^(交接|切新会话|开新会话继续|保存进度|上下文快满了|handoff)[。！!.\s]*$/i.test(req);
+  };
+
+  // Find the boundary where the current handoff turn started.
+  let boundaryIdx = entries.length;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    if (isAutoHandoffTrigger(entries[i]) || isManualHandoffTrigger(entries[i])) {
+      boundaryIdx = i;
+      break;
+    }
+  }
+
+  // Pick the most recent final (non-tool-call) substantive assistant response
+  // before the handoff boundary; if none, fall back to any non-empty content.
+  let fallback = "";
+  for (let i = boundaryIdx - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e?.type !== "PLANNER_RESPONSE" || typeof e.content !== "string") continue;
+    const text = e.content.trim();
+    if (!text) continue;
+    if (/已自动存档至.*HANDOFF\.md|本轮结束后将立即在左侧列表最上方/.test(text)) {
+      continue;
+    }
+    const hasToolCalls = Array.isArray(e.tool_calls) && e.tool_calls.length > 0;
+    if (!hasToolCalls) {
+      return text;
+    }
+    if (!fallback) fallback = text;
+  }
+  return fallback;
+}
+
 export function isLastTurnWaitingForUser(transcriptPath) {
   const entry = findLatestTranscriptEntry(
     transcriptPath,

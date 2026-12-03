@@ -13,14 +13,18 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
   PLUGIN_ROOT,
+  TEN_MINUTES_MS,
   collectGitSnapshot,
   extractHandoffDepth,
   findLatestTranscriptEntry,
   getAppDataDir,
+  getLocalHandoffDepth,
   getMarkerPath,
   isLastTurnWaitingForUser,
+  isSubagentTranscript,
   loadConfig,
   pruneOldFiles,
+  recordLineageEdge,
   sanitizeId,
 } from "./lib.mjs";
 
@@ -140,13 +144,14 @@ function isBlockedByMarker(marker, usage, config, hardHit) {
  * subagent status (`parentConversationId`) and current handoff depth (`tags`).
  */
 async function fetchConversationMeta(input, conversationId) {
-  if (input.parentConversationId) {
-    return { isSubagent: true, depth: 0 };
+  const localDepth = getLocalHandoffDepth(conversationId);
+  if (input.parentConversationId || isSubagentTranscript(input.transcriptPath)) {
+    return { isSubagent: true, depth: localDepth };
   }
   const lsAddress = process.env.ANTIGRAVITY_LS_ADDRESS;
   const csrfToken = process.env.ANTIGRAVITY_CSRF_TOKEN;
   if (!lsAddress || !csrfToken || !conversationId) {
-    return { isSubagent: false, depth: 0 };
+    return { isSubagent: false, depth: localDepth };
   }
 
   try {
@@ -163,15 +168,15 @@ async function fetchConversationMeta(input, conversationId) {
         signal: AbortSignal.timeout(1500),
       }
     );
-    if (!res.ok) return { isSubagent: false, depth: 0 };
+    if (!res.ok) return { isSubagent: false, depth: localDepth };
     const conv = await res.json();
     const meta = conv?.metadata || {};
     return {
       isSubagent: Boolean(meta.parentConversationId),
-      depth: extractHandoffDepth(meta.tags),
+      depth: Math.max(localDepth, extractHandoffDepth(meta.tags)),
     };
   } catch {
-    return { isSubagent: false, depth: 0 };
+    return { isSubagent: false, depth: localDepth };
   }
 }
 
@@ -197,8 +202,11 @@ function getPendingJobPath(conversationId) {
   return path.join(getAppDataDir(), "handoffs", ".pending", `${safeId}.json`);
 }
 
-function markParentSpawned(parentConvId, childConvId) {
+function markParentSpawned(parentConvId, childConvId, childDepth = 0) {
   const markerPath = getMarkerPath(parentConvId);
+  if (childConvId) {
+    recordLineageEdge(parentConvId, childConvId, childDepth);
+  }
   if (!markerPath) return;
   try {
     let existing = {};
@@ -233,6 +241,10 @@ function markParentSpawned(parentConvId, childConvId) {
  * conversation's timestamp is strictly newer than the parent's final reply.
  */
 async function flushPendingSpawn(conversationId) {
+  const pendingDir = path.join(getAppDataDir(), "handoffs", ".pending");
+  // Sweep stale pending files (>10 min) so ephemeral tokens never linger after aborts.
+  pruneOldFiles(pendingDir, ".json", TEN_MINUTES_MS);
+
   const jobPath = getPendingJobPath(conversationId);
   if (!jobPath || !fs.existsSync(jobPath)) return false;
 
@@ -292,9 +304,9 @@ async function flushPendingSpawn(conversationId) {
       const data = JSON.parse(text);
       const childId = data?.conversation?.id || "";
       if (childId) {
-        markParentSpawned(conversationId, childId);
+        markParentSpawned(conversationId, childId, Number(job?.depth) || 0);
       }
-      writeFlushLog({ ok: true, status: res.status, childId });
+      writeFlushLog({ ok: true, status: res.status, childId, depth: Number(job?.depth) || 0 });
     } else {
       writeFlushLog({ ok: false, status: res.status, error: text.slice(0, 300) });
     }
@@ -514,14 +526,14 @@ async function main() {
 
   const severityNotice = hardHit
     ? `【硬阈值触发】${triggerSummary}（来源：${usage.source}）。请立即无条件执行交接，不要再展开新步骤。`
-    : `【软阈值触发】${triggerSummary}（来源：${usage.source}）。若当前任务只剩 1~2 步即可彻底收尾，可先收尾再静默存档；若剩余工作较多，请立即执行交接。`;
+    : `【软阈值触发】${triggerSummary}（来源：${usage.source}）。若当前任务只剩最后 1 步即可收尾，可先收尾后立即交接；否则直接执行下方交接步骤。`;
 
   const spawnStep = depthCapReached
     ? `2) 已达连续自动交接深度上限（${depth}/${maxDepth} 代），为防失控**不要**运行 spawn_handoff.mjs，直接向用户说明已存档 HANDOFF.md 并请人工检视后说「交接」或「接着干」继续（手动交接会重置计数）。`
     : [
-        `2) 根据当前任务状态选择模式并立即运行 spawn_handoff.mjs 自动创建同项目、同模型新会话：`,
+        `2) 根据当前任务状态选择模式并立即运行 spawn_handoff.mjs（不要先发“我将先保存…”等过渡废话，直接静默完成写入与脚本调用）：`,
         `   - 若仍有未完成任务：运行 node "${SPAWN_SCRIPT}" --state "<HANDOFF_PATH>" --title "[续] <简短任务标题>" --mode resume --depth ${nextDepth}${modelFlag}（新会话直接无缝续跑，绝不反问确认）；`,
-        `   - 若当前任务已全部完成、仅等用户下达新指令：运行 node "${SPAWN_SCRIPT}" --state "<HANDOFF_PATH>" --title "[续] <简短任务标题>" --mode ready --depth ${nextDepth}${modelFlag}（新会话零工具调用载入上下文，一句就绪提示等你发新指令）。`,
+        `   - 若当前任务已全部完成、仅等用户下达新指令：运行 node "${SPAWN_SCRIPT}" --state "<HANDOFF_PATH>" --title "[续] <简短任务标题>" --mode ready --depth ${nextDepth}${modelFlag}（脚本会自动无损提取你上一轮完整输出给新会话，新会话会直接保真呈现关键方案/命令并等待下一步指令）。`,
         `3) 用 1-2 句话回复用户：“${triggerSummary}，已自动存档；本轮结束后将立即在左侧列表最上方自动创建干净新会话「[续] <标题>」，直接点击进入即可。”（若脚本返回了 conversationId 链接也一并附上）。`,
       ].join("\n");
 

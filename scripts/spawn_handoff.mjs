@@ -9,16 +9,20 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   ensureGitAgentExcludes,
+  extractLastSubstantiveOutput,
   getAppDataDir,
   getLatestTranscriptModel,
   getMarkerPath,
   getTranscriptPath,
   loadConfig,
   pruneOldFiles,
+  recordLineageEdge,
   sanitizeId,
 } from "./lib.mjs";
 
 const MAX_INLINE_CHARS = 12000;
+const MAX_READY_OUTPUT_CHARS = 6000;
+const MAX_RESUME_OUTPUT_CHARS = 1500;
 
 function loadDefaultModel(cwd) {
   const cfg = loadConfig(cwd);
@@ -111,8 +115,32 @@ function prepareSnapshotPath(statePath, parentConvId, dryRun) {
   }
 }
 
-function markParentSpawned(parentConvId, childConvId) {
+function saveLastOutputArtifact(snapshotPath, parentConvId, lastOutput, dryRun) {
+  if (!lastOutput) return "";
+  const safeId = sanitizeId(parentConvId) || "latest";
+  const dir = path.dirname(snapshotPath);
+  const outPath = path.join(dir, `${safeId}.last-output.md`);
+  if (dryRun) return outPath;
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(outPath, lastOutput + "\n", "utf8");
+    return outPath;
+  } catch {
+    return "";
+  }
+}
+
+function toFileUrl(filePath) {
+  if (!filePath) return "";
+  const norm = filePath.replace(/\\/g, "/");
+  return norm.startsWith("/") ? `file://${norm}` : `file:///${norm}`;
+}
+
+function markParentSpawned(parentConvId, childConvId, childDepth = 0) {
   const markerPath = getMarkerPath(parentConvId);
+  if (childConvId) {
+    recordLineageEdge(parentConvId, childConvId, childDepth);
+  }
   if (!markerPath) return;
   try {
     let existing = {};
@@ -190,20 +218,60 @@ async function main() {
   const resolvedModel = resolveModel(requestedModel, parentConvId);
   const targetStatePath = prepareSnapshotPath(statePath, parentConvId, opts.dryRun);
 
+  // Losslessly extract the parent session's last substantive assistant answer
+  // right before handoff so key troubleshooting playbooks, commands, review
+  // findings, and code/config suggestions are never destroyed by compression.
+  const parentTranscriptPath = getTranscriptPath(parentConvId);
+  const rawLastOutput = parentTranscriptPath
+    ? extractLastSubstantiveOutput(parentTranscriptPath)
+    : "";
+  const lastOutputPath = saveLastOutputArtifact(
+    targetStatePath,
+    parentConvId,
+    rawLastOutput,
+    opts.dryRun
+  );
+
+  const parentLink = parentConvId
+    ? `[回看原会话](conversation://${parentConvId})`
+    : "";
+  const lastOutputLink = lastOutputPath
+    ? `[查看上一轮完整原文](${toFileUrl(lastOutputPath)})`
+    : "";
+  const backRefs = [lastOutputLink, parentLink].filter(Boolean).join(" | ");
+
+  const readyOutputBudget = MAX_READY_OUTPUT_CHARS;
+  const readyOutputTruncated = rawLastOutput.length > readyOutputBudget;
+  const readyOutputInline = readyOutputTruncated
+    ? rawLastOutput.slice(0, readyOutputBudget) + "\n... (原文较长，完整内容见上方链接)"
+    : rawLastOutput;
+
+  const resumeOutputTruncated = rawLastOutput.length > MAX_RESUME_OUTPUT_CHARS;
+  const resumeOutputInline = resumeOutputTruncated
+    ? rawLastOutput.slice(0, MAX_RESUME_OUTPUT_CHARS) + "\n... (完整原文见 " + lastOutputPath + ")"
+    : rawLastOutput;
+
   const title = opts.title || "[续] 接棒继续开发";
   const promptText =
     opts.mode === "ready"
       ? [
           `这是从上一个会话交接过来的干净新会话（来源会话 ID: ${parentConvId || "unknown"}，快照备份：${targetStatePath}）。`,
-          `上一阶段任务已全部完成，完整背景、交付结果与「2. 不可变红线」已直接附在下方。`,
-          `**不要调用任何工具，不要再读文件或 SKILL.md，不要列选项反问确认**；请直接根据下方交接内容，向用户输出一份清晰简洁的「上一阶段完成汇报」，包含：`,
-          `1. **已完成交付**（核心改动、单测/构建验证结果、桌面/构建产物及分支推送状态）；`,
-          `2. **待您处理 / 外部事项**（若有，如执行 SQL、部署上线、真机验收等；无则省略）；`,
-          `3. 末尾用一句话收尾：“当前本地无待自动执行任务，上下文与不可变红线已无缝承接，请直接下达下一步指令。”`,
+          `上一阶段任务已全部完成，下方同时附有两份材料：① 精简交接状态（HANDOFF.md）与不可变红线；② 上一轮助手交接前的**最后关键输出原文（程序无损提取）**。`,
+          `**不要调用任何工具，不要再读文件或 SKILL.md，不要列选项反问确认**。`,
+          `请面向刚刚直接点进新会话、**尚未看过旧会话最后一条回复**的用户，输出清晰、无关键信息损失的承接汇报：`,
+          `1. **上一轮关键结论与可执行细节**：如果下方有「上一轮模型最后输出原文」，务必**保真保留其中的核心诊断结论、排查步骤、命令/SQL/配置建议、代码评审发现与待办项**（**严禁**把具体方案/命令压缩成一句空洞的“已给出排查方案”！）；`,
+          `2. **阶段交付与待您处理事项**：简明列出本阶段已完成交付（单测/产物/分支状态）及需用户决策或外部执行的事项；`,
+          `3. **回溯入口与收尾**：附上 ${backRefs || "原会话记录"}，最后一行收尾：“当前本地无待自动执行任务，上下文与不可变红线已无缝承接，请直接下达下一步指令。”`,
           "",
-          "---",
+          "=== 交接状态 (HANDOFF.md) ===",
           inlineState,
-          "---",
+          ...(readyOutputInline
+            ? [
+                "",
+                "=== 上一轮模型最后输出原文（无损提取，供保真承接关键细节） ===",
+                readyOutputInline,
+              ]
+            : []),
         ].join("\n")
       : [
           `这是用户已授权的自动交接续跑任务（来源会话 ID: ${parentConvId || "unknown"}，快照备份：${targetStatePath}）。`,
@@ -212,11 +280,20 @@ async function main() {
             : `完整交接状态已直接附在下方，**无需再读取 HANDOFF.md 或 session-handoff/SKILL.md**，第一轮请直接进入执行。`,
           `执行纪律：用 1-2 行简述当前目标，然后立刻直接执行「5. 新会话第一件事 (Next Action)」及其后续步骤，一直做到该任务完成；严格遵守「2. 不可变红线与已拍板决策」。第 6 节「按需参考文件」仅在实际用到时再读，禁止开局全量预读。`,
           `严禁向用户反问“是否继续/请确认下一步/选哪个方案”；有多个可行方向时自行选最合理的一个并执行。仅当遇到不可逆或越权操作（push、删除数据、生产部署等红线未授权的动作）时才暂停询问。`,
+          lastOutputPath ? `（上一轮交接前完整输出已无损存档至 ${lastOutputPath}，仅在需要核对具体细节时按需读取。）` : "",
           "",
-          "---",
+          "=== 交接状态 (HANDOFF.md) ===",
           inlineState,
-          "---",
-        ].join("\n");
+          ...(resumeOutputInline
+            ? [
+                "",
+                "=== 上一轮最后输出摘录（供精准衔接，无需重复汇报） ===",
+                resumeOutputInline,
+              ]
+            : []),
+        ]
+          .filter((line) => line !== "")
+          .join("\n");
 
   const tags = [...new Set(opts.tags)];
   if (opts.depth > 0) {
@@ -241,6 +318,8 @@ async function main() {
           mode: opts.mode,
           statePath,
           snapshotPath: targetStatePath,
+          lastOutputPath,
+          lastOutputChars: rawLastOutput.length,
           depth: opts.depth,
           inlinedChars: inlineState.length,
           payload,
@@ -274,6 +353,7 @@ async function main() {
       JSON.stringify(
         {
           parentConvId,
+          depth: opts.depth,
           createdAt: new Date().toISOString(),
           lsAddress,
           csrfToken,
@@ -294,6 +374,7 @@ async function main() {
       depth: opts.depth,
       statePath,
       snapshotPath: targetStatePath,
+      lastOutputPath,
     };
     console.log(JSON.stringify(out, null, 2));
     return;
@@ -307,7 +388,7 @@ async function main() {
     process.exit(3);
   }
   if (parentConvId && conv.id) {
-    markParentSpawned(parentConvId, conv.id);
+    markParentSpawned(parentConvId, conv.id, opts.depth);
   }
   const out = {
     ok: true,
@@ -319,6 +400,7 @@ async function main() {
     depth: opts.depth,
     statePath,
     snapshotPath: targetStatePath,
+    lastOutputPath,
     link: conv.id ? `conversation://${conv.id}` : "",
   };
   console.log(JSON.stringify(out, null, 2));
